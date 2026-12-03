@@ -1,0 +1,461 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "92a60bea-8007-428e-88f8-34b613964f4a",
+   "metadata": {},
+   "source": [
+    "# Part 4: Machine learning – predicting total cholesterol (NHANES)\n",
+    "\n",
+    "**Research question:** Can we predict the total cholesterol (`LBXTC`, mg/dL) of an adult (≥ 20 years) from simple body measurements, blood pressure, HbA1c and demographic variables?\n",
+    "\n",
+    "**Type:** regression on total cholesterol\n",
+    "\n",
+    "**Approach:**\n",
+    "1. Loading the NHANES dataset\n",
+    "2. Exploring the dataset: Define features, target variable and leaky columns\n",
+    "3. Preparing the data: selecting samples, features and target\n",
+    "4. Data splitting\n",
+    "5. baseline models\n",
+    "6. Finding the best model\n",
+    "7. Evaluating the final model\n",
+    "8. Inspect the model (coefficients, permutation importance)\n",
+    "9. Interpretation and limitations"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 15,
+   "id": "d1d2dffc-0652-4e2f-ad3b-904ed75337ef",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import numpy as np\n",
+    "import pandas as pd\n",
+    "import matplotlib.pyplot as plt\n",
+    "import seaborn as sns\n",
+    "\n",
+    "\n",
+    "from sklearn.model_selection import train_test_split, GridSearchCV, cross_val_score\n",
+    "from sklearn.pipeline import Pipeline\n",
+    "from sklearn.impute import SimpleImputer\n",
+    "from sklearn.preprocessing import StandardScaler\n",
+    "from sklearn.dummy import DummyRegressor\n",
+    "from sklearn.linear_model import LinearRegression, Ridge\n",
+    "from sklearn.ensemble import RandomForestRegressor\n",
+    "from sklearn.inspection import permutation_importance\n",
+    "from sklearn.metrics import r2_score, mean_absolute_error, mean_squared_error\n",
+    "\n",
+    "sns.set_style(\"whitegrid\")\n",
+    "sns.set_palette(\"deep\")\n",
+    "RANDOM_STATE = 42"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "c2aed445-b689-4fb8-b1a9-3dfe44aa0aa1",
+   "metadata": {},
+   "source": [
+    "## 1. Loading the data and selecting samples"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 16,
+   "id": "c0979db8-acc3-4ff6-ae39-036406618e48",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "All participants: 11933 rows, 486 columns\n"
+     ]
+    }
+   ],
+   "source": [
+    "DATA_NHANES = \"/Users/lauradeborger/Downloads/group project/group-project-group-22/data/NHANES_20212023_merged_filtered 1.csv\"\n",
+    "TARGET = \"LBXTC\"          # total cholesterol (mg/dL)\n",
+    "\n",
+    "data = pd.read_csv(DATA_NHANES)\n",
+    "print(f\"All participants: {data.shape[0]} rows, {data.shape[1]} columns\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "2b96a7da-92c3-44e7-857f-37749ad76e70",
+   "metadata": {},
+   "source": [
+    "## 2. Defining the target, features and leaky columns"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 17,
+   "id": "55dfe340-c650-40f6-abe1-d52e2db03d0c",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "candidate_features = [\n",
+    "    \"RIDAGEYR\",   # age\n",
+    "    \"RIAGENDR\",   # sex\n",
+    "    \"INDFMPIR\",   # income-to-poverty ratio\n",
+    "    \"BMXBMI\",     # BMI\n",
+    "    \"BMXWAIST\",   # waist circumference\n",
+    "    \"BPXOSY1\", \"BPXOSY2\", \"BPXOSY3\",   # systolic BP (averaged later)\n",
+    "    \"BPXODI1\", \"BPXODI2\", \"BPXODI3\",   # diastolic BP (averaged later)\n",
+    "    \"BPXOPLS1\",   # pulse\n",
+    "    \"LBXGH\",      # HbA1c\n",
+    "]\n",
+    "\n",
+    "leaky_columns = [\n",
+    "    \"LBXTC\", \"LBDTCSI\",                  # the target itself\n",
+    "    \"LBDLDL\", \"LBDLDLM\", \"LBDLDLN\",      # LDL\n",
+    "    \"LBDHDD\", \"LBDHDDSI\", \"LBXHDD\",      # HDL\n",
+    "    \"LBXTR\", \"LBDTRSI\",                  # triglycerides\n",
+    "]"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "9f137338-ee68-439d-bc13-948931f6d46e",
+   "metadata": {},
+   "source": [
+    "## 3. Preparing the data"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 18,
+   "id": "a1d59f24-3abe-42cd-a929-8821c4c03783",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "All: 11933 | Adults: 7809 | Adults with target: 5498\n",
+      "Number of features: 9 ['RIDAGEYR', 'RIAGENDR', 'INDFMPIR', 'BMXBMI', 'BMXWAIST', 'BPXOPLS1', 'LBXGH', 'sys_bp_mean', 'dia_bp_mean']\n"
+     ]
+    },
+    {
+     "data": {
+      "text/plain": [
+       "INDFMPIR       0.128\n",
+       "BMXWAIST       0.045\n",
+       "BPXOPLS1       0.031\n",
+       "sys_bp_mean    0.031\n",
+       "dia_bp_mean    0.031\n",
+       "BMXBMI         0.013\n",
+       "LBXGH          0.001\n",
+       "RIDAGEYR       0.000\n",
+       "RIAGENDR       0.000\n",
+       "dtype: float64"
+      ]
+     },
+     "execution_count": 18,
+     "metadata": {},
+     "output_type": "execute_result"
+    }
+   ],
+   "source": [
+    "# Special codes (extend with your own recoded variables from Part 1)\n",
+    "special_codes = {\"DMDEDUC2\": [7, 9]}\n",
+    "for col, codes in special_codes.items():\n",
+    "    if col in data.columns:\n",
+    "        data[col] = data[col].replace(codes, np.nan)\n",
+    "\n",
+    "# Sample selection\n",
+    "adults = data[data[\"RIDAGEYR\"] >= 20]\n",
+    "df = adults.dropna(subset=[TARGET]).copy()\n",
+    "print(f\"All: {len(data)} | Adults: {len(adults)} | Adults with target: {len(df)}\")\n",
+    "\n",
+    "# Average the blood pressure readings\n",
+    "sys_cols = [c for c in [\"BPXOSY1\", \"BPXOSY2\", \"BPXOSY3\"] if c in df.columns]\n",
+    "dia_cols = [c for c in [\"BPXODI1\", \"BPXODI2\", \"BPXODI3\"] if c in df.columns]\n",
+    "if sys_cols:\n",
+    "    df[\"sys_bp_mean\"] = df[sys_cols].mean(axis=1)\n",
+    "if dia_cols:\n",
+    "    df[\"dia_bp_mean\"] = df[dia_cols].mean(axis=1)\n",
+    "\n",
+    "features = [c for c in candidate_features if c in df.columns and c not in sys_cols + dia_cols]\n",
+    "features += [c for c in [\"sys_bp_mean\", \"dia_bp_mean\"] if c in df.columns]\n",
+    "\n",
+    "# Features not found in the dataset\n",
+    "not_found = [c for c in candidate_features if c not in data.columns]\n",
+    "if not_found:\n",
+    "    print(\"Not found:\", not_found)\n",
+    "\n",
+    "# Drop features with > 50% missing\n",
+    "missing_frac = df[features].isnull().mean().sort_values(ascending=False)\n",
+    "too_missing = missing_frac[missing_frac > 0.75].index.tolist()\n",
+    "features = [c for c in features if c not in too_missing]\n",
+    "\n",
+    "# Leakage check\n",
+    "assert not set(features) & set(leaky_columns), \"Leaky column in the features!\"\n",
+    "print(f\"Number of features: {len(features)}\", features)\n",
+    "missing_frac.round(3)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 19,
+   "id": "feadb9f2-8470-48b7-84fe-99c0b4c4749c",
+   "metadata": {},
+   "outputs": [
+    {
+     "data": {
+      "image/png": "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o52cJ02aJGvXrjX9f6655hq5/vrrzbzdu3fL3XffLevWrZNGjRrJXXfdJT169PC/dvny5fLQQw+Z5Tp27CgPPvigNGnS5ESKA6AMbpdDCjyF4naF/ndRuMsDQEyGnWbNmsmNN95YoV9cWFgoI0aMkPT0dFm8eLEJPrfddps0aNBA+vXrZwYtbNmypbz++uvyr3/9y1z2/u6775rgs2/fPjP/pptukp49e8qsWbNk1KhR8vbbb5sO0gAiw+VymuAydd5qyc0vKHf5lCS3jBuayeYHEP9hxzfeTkUcOnTI3Hbi3nvvlRo1apgAdeaZZ8qaNWukbt26psZmwYIFZqDC5s2by4oVK0zw0YCzcOFCad++vQwfPty81+TJk+Wss84ygx1269atwusGoCgNOrn5nojXBFELBCBmw8748eODztfwUZ769evL9OnTzb+17482Za1atUomTpwo69evl7Zt25qg49OlSxfTpKV0fmbmf/56rF69urRr187MDzfseDyeoNPLmm+bRCivy+Uyx5p5yPH+ZuZnsa5nvr5ovmWDqaxlI/3egeWtzHV2Oh0m6EyZt0py84LXBKUku+WOoWdUyjGXCMdzIpZVUV67eUI4nk/kWD+hsFNcQUGBqYnZunWr6XcTrvPOO880TZ177rly4YUXmr44GoYC1alTR/bv32/+ffDgwaDzw7Fx48YKzbeNreXVoKO3OMnKypKcgJNw1rGsEstWc6aYn9nZWZKdG/yEXVnLVtZ7a3mTnJ5KX+fDP/1c7vLVk93+Y66yTtS2Hs+JXlZFee22McLH8wmFnbJqbnSwwW+++Sbs93viiSdMs5Y2ael75+TkSFJSUpFl9Hl+fr75d3nzw6F9hvREWJx++erGLmu+bRKlvDoIpquax9Rw6Ik/rUaaOKRoP6/U1OPHVmpqmjjdwU/ClbVspN87sLypqckxsc4pScePMz3mIi1RjudEK6uivHbzhHA8+5ap8podnz59+pjOwuHyfdnp+D233367DBo0yASaQBpkUlKO/9Wo9+QqHmz0ec2aNcP+3boxg31BlDffNraXVzuwm07s/26R0aBTvFO777l/2XLerzKWjfh7l1LeWFnnyjzebD+eE7WsivLazRXh4zli14dmZ2fLa6+9JqecckpIy2tNjl5lFahFixbmXlv16tUz84sv72u60iu2SpuvrwMAAKhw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",
+      "text/plain": [
+       "<Figure size 640x480 with 1 Axes>"
+      ]
+     },
+     "metadata": {},
+     "output_type": "display_data"
+    }
+   ],
+   "source": [
+    "# Distribution of total cholesterol in our sample\n",
+    "sns.histplot(df[TARGET], bins=40)\n",
+    "plt.xlabel(\"Total cholesterol (mg/dL)\")\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "10133300-5829-4ceb-a8fd-325330b93874",
+   "metadata": {},
+   "source": [
+    "## 4. Splitting the data -  hoeveel procent test?"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 20,
+   "id": "4d59b305-12f0-4fad-95e9-d8c024059dd1",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Train: (4398, 9)   Test: (1100, 9)\n"
+     ]
+    }
+   ],
+   "source": [
+    "X = df[features]\n",
+    "y = df[TARGET]\n",
+    "\n",
+    "X_train, X_test, y_train, y_test = train_test_split(\n",
+    "    X, y, test_size=0.2, random_state=RANDOM_STATE\n",
+    ")\n",
+    "print(f\"Train: {X_train.shape}   Test: {X_test.shape}\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "1979371a-2601-4b53-9128-bf8f4af050d3",
+   "metadata": {},
+   "source": [
+    "## 5. Baseline models"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 21,
+   "id": "85109d5b-0162-45d0-804e-dfc5996a7a71",
+   "metadata": {},
+   "outputs": [
+    {
+     "data": {
+      "text/html": [
+       "<div>\n",
+       "<style scoped>\n",
+       "    .dataframe tbody tr th:only-of-type {\n",
+       "        vertical-align: middle;\n",
+       "    }\n",
+       "\n",
+       "    .dataframe tbody tr th {\n",
+       "        vertical-align: top;\n",
+       "    }\n",
+       "\n",
+       "    .dataframe thead th {\n",
+       "        text-align: right;\n",
+       "    }\n",
+       "</style>\n",
+       "<table border=\"1\" class=\"dataframe\">\n",
+       "  <thead>\n",
+       "    <tr style=\"text-align: right;\">\n",
+       "      <th></th>\n",
+       "      <th>model</th>\n",
+       "      <th>CV R² (mean)</th>\n",
+       "      <th>CV R² (std)</th>\n",
+       "      <th>CV MAE</th>\n",
+       "    </tr>\n",
+       "  </thead>\n",
+       "  <tbody>\n",
+       "    <tr>\n",
+       "      <th>0</th>\n",
+       "      <td>Dummy (mean)</td>\n",
+       "      <td>-0.004</td>\n",
+       "      <td>0.005</td>\n",
+       "      <td>33.582</td>\n",
+       "    </tr>\n",
+       "    <tr>\n",
+       "      <th>1</th>\n",
+       "      <td>Linear regression</td>\n",
+       "      <td>0.062</td>\n",
+       "      <td>0.011</td>\n",
+       "      <td>32.352</td>\n",
+       "    </tr>\n",
+       "  </tbody>\n",
+       "</table>\n",
+       "</div>"
+      ],
+      "text/plain": [
+       "               model  CV R² (mean)  CV R² (std)  CV MAE\n",
+       "0       Dummy (mean)        -0.004        0.005  33.582\n",
+       "1  Linear regression         0.062        0.011  32.352"
+      ]
+     },
+     "execution_count": 21,
+     "metadata": {},
+     "output_type": "execute_result"
+    }
+   ],
+   "source": [
+    "def make_pipe(model):\n",
+    "    return Pipeline([\n",
+    "        (\"imputer\", SimpleImputer(strategy=\"median\")),\n",
+    "        (\"scaler\", StandardScaler()),\n",
+    "        (\"model\", model),\n",
+    "    ])\n",
+    "\n",
+    "baselines = {\n",
+    "    \"Dummy (mean)\": make_pipe(DummyRegressor(strategy=\"mean\")),\n",
+    "    \"Linear regression\": make_pipe(LinearRegression()),\n",
+    "}\n",
+    "\n",
+    "rows = []\n",
+    "for name, pipe in baselines.items():\n",
+    "    r2 = cross_val_score(pipe, X_train, y_train, cv=5, scoring=\"r2\")\n",
+    "    mae = -cross_val_score(pipe, X_train, y_train, cv=5, scoring=\"neg_mean_absolute_error\")\n",
+    "    rows.append({\"model\": name, \"CV R² (mean)\": r2.mean(), \"CV R² (std)\": r2.std(), \"CV MAE\": mae.mean()})\n",
+    "pd.DataFrame(rows).round(3)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "e925d583-0dad-4695-8331-f196ccab8150",
+   "metadata": {},
+   "source": [
+    "## 6. Finding the best model"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 1,
+   "id": "c614768f-0d54-43f0-a268-8d01ceb7e6b2",
+   "metadata": {},
+   "outputs": [
+    {
+     "ename": "NameError",
+     "evalue": "name 'GridSearchCV' is not defined",
+     "output_type": "error",
+     "traceback": [
+      "\u001b[31m---------------------------------------------------------------------------\u001b[39m",
+      "\u001b[31mNameError\u001b[39m                                 Traceback (most recent call last)",
+      "\u001b[36mCell\u001b[39m\u001b[36m \u001b[39m\u001b[32mIn[1]\u001b[39m\u001b[32m, line 1\u001b[39m\n\u001b[32m----> \u001b[39m\u001b[32m1\u001b[39m ridge_grid = \u001b[43mGridSearchCV\u001b[49m(\n\u001b[32m      2\u001b[39m     make_pipe(Ridge()),\n\u001b[32m      3\u001b[39m     {\u001b[33m\"\u001b[39m\u001b[33mmodel__alpha\u001b[39m\u001b[33m\"\u001b[39m: [\u001b[32m0.1\u001b[39m, \u001b[32m1\u001b[39m, \u001b[32m10\u001b[39m, \u001b[32m100\u001b[39m, \u001b[32m1000\u001b[39m]},\n\u001b[32m      4\u001b[39m     cv=\u001b[32m5\u001b[39m, scoring=\u001b[33m\"\u001b[39m\u001b[33mr2\u001b[39m\u001b[33m\"\u001b[39m, return_train_score=\u001b[38;5;28;01mTrue\u001b[39;00m, n_jobs=-\u001b[32m1\u001b[39m,\n\u001b[32m      5\u001b[39m )\n\u001b[32m      6\u001b[39m ridge_grid.fit(X_train, y_train)\n\u001b[32m      8\u001b[39m rf_grid = GridSearchCV(\n\u001b[32m      9\u001b[39m     make_pipe(RandomForestRegressor(n_estimators=\u001b[32m200\u001b[39m, min_samples_leaf=\u001b[32m10\u001b[39m,\n\u001b[32m     10\u001b[39m                                     random_state=RANDOM_STATE, n_jobs=\u001b[32m1\u001b[39m)),\n\u001b[32m     11\u001b[39m     {\u001b[33m\"\u001b[39m\u001b[33mmodel__max_depth\u001b[39m\u001b[33m\"\u001b[39m: [\u001b[32m2\u001b[39m, \u001b[32m4\u001b[39m, \u001b[32m6\u001b[39m, \u001b[32m8\u001b[39m, \u001b[32m12\u001b[39m, \u001b[38;5;28;01mNone\u001b[39;00m]},\n\u001b[32m     12\u001b[39m     cv=\u001b[32m5\u001b[39m, scoring=\u001b[33m\"\u001b[39m\u001b[33mr2\u001b[39m\u001b[33m\"\u001b[39m, return_train_score=\u001b[38;5;28;01mTrue\u001b[39;00m, n_jobs=-\u001b[32m1\u001b[39m,\n\u001b[32m     13\u001b[39m )\n",
+      "\u001b[31mNameError\u001b[39m: name 'GridSearchCV' is not defined"
+     ]
+    }
+   ],
+   "source": [
+    "ridge_grid = GridSearchCV(\n",
+    "    make_pipe(Ridge()),\n",
+    "    {\"model__alpha\": [0.1, 1, 10, 100, 1000]},\n",
+    "    cv=5, scoring=\"r2\", return_train_score=True, n_jobs=-1,\n",
+    ")\n",
+    "ridge_grid.fit(X_train, y_train)\n",
+    "\n",
+    "rf_grid = GridSearchCV(\n",
+    "    make_pipe(RandomForestRegressor(n_estimators=200, min_samples_leaf=10,\n",
+    "                                    random_state=RANDOM_STATE, n_jobs=1)),\n",
+    "    {\"model__max_depth\": [2, 4, 6, 8, 12, None]},\n",
+    "    cv=5, scoring=\"r2\", return_train_score=True, n_jobs=-1,\n",
+    ")\n",
+    "rf_grid.fit(X_train, y_train)\n",
+    "\n",
+    "print(f\"Ridge best: {ridge_grid.best_params_}  CV R² = {ridge_grid.best_score_:.3f}\")\n",
+    "print(f\"RF best:    {rf_grid.best_params_}  CV R² = {rf_grid.best_score_:.3f}\")"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "50e6881d-8924-4a00-942d-1c860281e813",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "rf_res = pd.DataFrame({\n",
+    "    \"max_depth\": [str(p[\"model__max_depth\"]) for p in rf_grid.cv_results_[\"params\"]],\n",
+    "    \"training R²\": rf_grid.cv_results_[\"mean_train_score\"],\n",
+    "    \"cross-validated R²\": rf_grid.cv_results_[\"mean_test_score\"],\n",
+    "})\n",
+    "\n",
+    "plt.figure(figsize=(8, 5))\n",
+    "plt.plot(rf_res[\"max_depth\"], rf_res[\"training R²\"], \"o-\", label=\"Random forest: training R²\")\n",
+    "plt.plot(rf_res[\"max_depth\"], rf_res[\"cross-validated R²\"], \"o-\", label=\"Random forest: cross-validated R²\")\n",
+    "plt.axhline(ridge_grid.best_score_, color=\"grey\", linestyle=\"--\", label=\"Best Ridge: cross-validated R²\")\n",
+    "plt.xlabel(\"Maximum tree depth\")\n",
+    "plt.ylabel(\"R²\")\n",
+    "plt.title(\"Overfitting: training vs. cross-validation\")\n",
+    "plt.legend()\n",
+    "plt.show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f8d85622-be55-4f08-ad0f-13238a9fed9d",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "candidates = {\"Ridge\": ridge_grid, \"Random Forest\": rf_grid}\n",
+    "best_name = max(candidates, key=lambda k: candidates[k].best_score_)\n",
+    "best_model = candidates[best_name].best_estimator_\n",
+    "print(f\"Selected model: {best_name}\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "0f7f958f-034c-4e4d-9cd8-627e1ffb168a",
+   "metadata": {},
+   "source": [
+    "## 7. Evaluating the final model"
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3 (ipykernel)",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.13.11"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
