@@ -1,0 +1,1396 @@
+---
+title: "NHANES dataset project"
+output: html_document
+date: "2026-11-19"
+---
+
+```{r}
+library(tidyverse) 
+library(dplyr)
+library(corrplot)
+```
+
+```{r}
+nhanes_merged <- read_csv("data/NHANES_20212023_merged_filtered 1.csv")
+nhanes_codebook <- read_csv("data/NHANES_20212023_codebook_filtered 1.csv")
+
+nrow(nhanes_merged)
+ncol(nhanes_merged)
+n_distinct(nhanes_merged$SEQN)
+```
+The dataset contained 11,933 observations and 486 variables. The participant identifier (SEQN) was unique for all observations, indicating that no duplicate participants were present in the dataset.
+
+# How many samples and features are there, and what is each variable type (nominal, ordinal, continuous, discrete)?
+
+What does the dataset look like? 
+```{r}
+glimpse(nhanes_merged)
+```
+
+After import, the majority of variables were stored as numeric (<dbl>), while a small number of variables were imported as character (<chr>) or logical (<lgl>) variables. However, NHANES frequently stores categorical variables using numeric codes (e.g. sex: 1 = male, 2 = female), meaning that the R storage type does not necessarily correspond to the underlying statistical variable type.
+
+```{r}
+names(nhanes_merged)[sapply(nhanes_merged, is.logical)]
+``` 
+```{r}
+summary(nhanes_merged$BMIRECUM)
+summary(nhanes_merged$BMIHEAD)
+summary(nhanes_merged$LBXHCG)
+summary(nhanes_merged$DBQ073D)
+```
+Four variables were imported as logical (<lgl>), namely BMIRECUM, BMIHEAD, LBXHCG and DBQ073D. Inspection showed that these variables contained exclusively or almost exclusively missing values and therefore contributed little information to the dataset.
+
+```{r}
+type_df <- tibble(
+  variable    = names(nhanes_merged),
+  is_num      = sapply(nhanes_merged, is.numeric),
+  n_unique    = sapply(nhanes_merged, n_distinct, na.rm = TRUE),
+  all_integer = sapply(nhanes_merged, function(x) is.numeric(x) && all(x == round(x), na.rm = TRUE))
+) %>%
+  left_join(nhanes_codebook, by = "variable") %>%
+  mutate(type_guess = case_when(
+    !is_num                      ~ "text / empty (non-numeric import)",
+    n_unique == 2                ~ "binary (nominal)",
+    n_unique <= 10 & all_integer ~ "categorical (nominal/ordinal)",
+    all_integer & n_unique <= 30 ~ "discrete (count)",
+    TRUE                         ~ "continuous"
+  ))
+
+table(type_df$type_guess)
+```
+An initial classification based on the number of unique values suggested the presence of 276 continuous variables, 98 binary variables, 88 categorical variables, 19 discrete variables and 5 text variables. Because NHANES stores many categorical variables as numeric codes, this classification was used only as a preliminary assessment and was subsequently verified using the codebook.
+
+```{r}
+nhanes_codebook[
+  nhanes_codebook$variable %in%
+    c("RIAGENDR",
+      "RIDAGEYR",
+      "DMDEDUC2",
+      "DMDHHSIZ",
+      "BMXBMI",
+      "LBXTC"),
+]
+``` 
+Variable types were subsequently verified using the NHANES codebook. Verification confirmed that the dataset contains a mixture of variable types. For example, gender (RIAGENDR) was classified as a nominal variable, education level (DMDEDUC2) as an ordinal variable, household size (DMDHHSIZ) as a discrete variable, and age (RIDAGEYR), body mass index (BMXBMI) and total cholesterol (LBXTC) as continuous variables. This confirms that the NHANES dataset contains a diverse range of variable types that require different statistical approaches in subsequent analyses.
+
+Together, the automated classification and codebook verification showed that the dataset contains a combination of binary, nominal, ordinal, discrete and continuous variables, making it suitable for a wide range of statistical analyses.
+
+
+```{r}
+sort(table(nhanes_codebook$component),
+     decreasing = TRUE)
+```
+Based on the NHANES codebook, variables were grouped into four main components: Laboratory (n = 387), Questionnaire (n = 40), Examination (n = 32) and Demographics (n = 27). The dataset is therefore largely composed of laboratory measurements.
+
+# Where are the missing values, why might they be missing, should missingness be handled and how?
+Missing values were not imputed; the justification is given after the selection of adults below."
+
+```{r}
+missing_pct <- colMeans(is.na(nhanes_merged)) * 100
+
+summary(missing_pct)
+
+sort(missing_pct, decreasing = TRUE)[1:20]
+```
+To quantify the extent of missingness, the percentage of missing values was calculated for each variable. Summary statistics and the variables with the highest levels of missingness were examined.
+
+
+Missing values were common throughout the dataset. While some variables contained no missing observations, the median percentage of missing values per variable was 41.2% and the average percentage was 53.5%. Furthermore, 25% of all variables contained more than 75% missing data. Several variables exhibited nearly complete missingness (>99%), often because measurements were only collected for specific subpopulations. Therefore, missingness appears to be partly related to the NHANES study design rather than solely resulting from data quality issues.
+
+To evaluate the potential impact of filtering, the number of variables exceeding different missingness thresholds was assessed.
+
+```{r}
+head(sort(missing_pct), 30)
+
+sum(missing_pct > 75)
+sum(missing_pct > 50)
+sum(missing_pct > 25)
+```
+Applying different missing-value thresholds showed that 156 variables contained more than 75% missing data and 191 variables more than 50% missing data. This highlights the substantial amount of missingness present in the dataset and indicates that filtering and/or imputation strategies will need to be considered during preprocessing.
+
+The distribution of missingness across all variables was visualised to investigate whether missing values were evenly distributed throughout the dataset.
+```{r}
+library(ggplot2)
+
+missing_df <- data.frame(
+  variable = names(nhanes_merged),
+  missing_pct = colMeans(is.na(nhanes_merged)) * 100
+)
+
+ggplot(missing_df, aes(x = missing_pct)) +
+  geom_histogram(binwidth = 5, fill = "steelblue", color = "black") +
+  labs(
+    title = "Distribution of missing values across variables",
+    x = "Percentage missing values",
+    y = "Number of variables"
+  ) +
+  theme_minimal()
+```
+The histogram confirms that missingness is highly heterogeneous across variables, with many variables containing substantial proportions of missing observations.
+
+```{r}
+missing_df <- data.frame(
+  variable = names(nhanes_merged),
+  missing_pct = colMeans(is.na(nhanes_merged)) * 100
+)
+
+ggplot(missing_df,
+       aes(x = reorder(variable, missing_pct),
+           y = missing_pct)) +
+  geom_col() +
+  coord_flip() +
+  labs(
+    title = "Missingness per variable",
+    x = "Variable",
+    y = "Percentage missing values"
+  ) +
+  theme_minimal()
+```
+```{r}
+missing_df <- merge(
+  missing_df,
+  nhanes_codebook[, c("variable", "component")],
+  by = "variable"
+)
+
+head(missing_df)
+```
+
+To investigate whether missingness differed across NHANES data domains, variables were grouped according to their codebook component and compared.
+
+```{r}
+ggplot(
+  missing_df,
+  aes(x = component,
+      y = missing_pct,
+      fill = component)
+) +
+  geom_boxplot() +
+  labs(
+    title = "Missingness by NHANES component",
+    x = "Component",
+    y = "Percentage missing values"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "none")
+
+```
+
+Because several NHANES measurements are only collected for specific age groups, missingness patterns were compared between adults and children.
+```{r}
+is_adult <- nhanes_merged$RIDAGEYR >= 20
+
+cmp <- tibble(
+  variable      = names(nhanes_merged),
+  miss_adults   = colMeans(is.na(nhanes_merged[is_adult, ])) * 100,
+  miss_children = colMeans(is.na(nhanes_merged[!is_adult, ])) * 100
+) %>% filter(variable != "SEQN")
+
+ggplot(cmp, aes(x = miss_adults, y = miss_children)) +
+  geom_point(alpha = 0.5) +
+  geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+  theme_minimal() +
+  labs(title = "Missingness in adults versus children",
+       x = "% missing in adults (>= 20 y)", y = "% missing in children (< 20 y)")
+```
+Missingness differed substantially between adults and children for a number of variables, supporting the hypothesis that participant eligibility criteria contribute to the observed missingness patterns.
+
+
+Missingness was not uniformly distributed across the NHANES components. Demographic variables generally exhibited the lowest proportion of missing values and included several variables with complete data availability, whereas questionnaire variables showed the highest levels of missingness. Laboratory and examination variables displayed intermediate levels of missingness, although considerable variability was observed between individual measurements. This pattern is consistent with the NHANES survey design, in which demographic information is collected from nearly all participants, while many questionnaire items, examinations and laboratory measurements are administered only to specific target populations, participants attending the Mobile Examination Center (MEC), or selected subsamples. Consequently, a substantial proportion of the observed missingness is likely related to study design and participant eligibility criteria rather than data quality issues alone. As missingness appears to be associated with known and observed study characteristics, the observed pattern is more consistent with a Missing At Random (MAR) mechanism than with Missing Completely At Random (MCAR). However, the exact missingness mechanism was not formally tested and therefore cannot be determined with certainty.
+Comparison of missingness between adults and children revealed clear differences for several variables, further supporting the conclusion that missingness is largely driven by participant eligibility criteria and study design rather than occurring completely at random.
+
+
+Should missingness be handled? 
+
+Given the substantial amount of missing data observed across the dataset, a missingness threshold of 75% was considered during preprocessing. Applying this threshold reduced the number of variables from 486 to 330, while retaining all 11,933 participants. As a result, 156 variables with very high levels of missingness were excluded from further consideration. This approach reduces the influence of sparsely populated variables while preserving the majority of the available information for subsequent analyses.
+
+```{r}
+nhanes_75 <- nhanes_merged[, missing_pct <= 75]
+
+dim(nhanes_75)
+```
+```{r}
+table(nhanes_codebook$component[
+  nhanes_codebook$variable %in%
+    names(nhanes_merged)[missing_pct > 75]
+])
+```
+Applying a 75% missingness threshold reduced the number of variables from 486 to 330, resulting in the exclusion of 156 variables. Most excluded variables originated from the laboratory component (n = 115), followed by questionnaire variables (n = 24), examination variables (n = 12) and demographic variables (n = 5). This suggests that the threshold primarily removes highly specialised laboratory measurements and selected questionnaire variables with limited data availability, while retaining the majority of demographic and examination information
+
+#thematic focus 
+Given the large number of retained variables (n = 330), a thematic focus was necessary for subsequent analyses. We chose to focus on cardiometabolic health, as the dataset contained a combination of demographic variables, anthropometric measurements and laboratory biomarkers that are known to be associated with cardiovascular and metabolic disease risk. This theme is well represented within the NHANES dataset and provides suitable variables for multivariable modelling, multiple-testing analyses and machine-learning applications in later project stages
+
+Within this cardiometabolic framework, age (RIDAGEYR), sex (RIAGENDR), BMI (BMXBMI), total cholesterol (LBXTC) and income-to-poverty ratio (INDFMPIR) were selected as candidate variables for further exploration. These variables are biologically relevant, commonly used in epidemiological research and potentially suitable for addressing multivariable research questions in the subsequent project parts.
+
+are the variables present in the threshold dataset?
+
+```{r}
+c("RIDAGEYR",
+  "RIAGENDR",
+  "BMXBMI",
+  "LBXTC",
+  "INDFMPIR") %in% names(nhanes_75)
+```
+Because survey-specific missing-value codes such as 7 ("Refused"), 9 ("Don't know"), 77 and 99 may not be recognised as missing values by R, the variables selected for the planned cardiometabolic analysis were inspected individually. Age (RIDAGEYR), sex (RIAGENDR), body mass index (BMXBMI), total cholesterol (LBXTC) and income-to-poverty ratio (INDFMPIR) were examined to determine whether missingness was represented through explicit NA values or through hidden survey-specific codes.
+
+```{r}
+summary(nhanes_75$RIDAGEYR)
+
+table(nhanes_75$RIAGENDR,
+      useNA = "always")
+
+summary(nhanes_75$BMXBMI)
+table(is.na(nhanes_75$BMXBMI))
+
+summary(nhanes_75$LBXTC)
+table(is.na(nhanes_75$LBXTC))
+
+summary(nhanes_75$INDFMPIR)
+sort(unique(nhanes_75$INDFMPIR))
+```
+No hidden missing-value codes were identified in the selected cardiometabolic variables. Age and sex contained no missing values, while missingness in BMI, total cholesterol and income-to-poverty ratio was already represented through explicit NA values. Therefore, no additional recoding was required prior to further analyses.
+
+```{r}
+sel_vars <- c("RIDAGEYR", "BMXBMI", "LBXTC", "INDFMPIR")
+
+adults <- nhanes_75 %>% filter(RIDAGEYR >= 20)
+
+nrow(adults)
+colSums(!is.na(adults[c(sel_vars, "RIAGENDR")]))
+```
+Because our research question will concern adults, all subsequent exploration was restricted to participants aged 20 years or older (n = 7,809). Children were excluded because several selected variables (e.g. BMI, total cholesterol and income-to-poverty ratio) are measured only in specific age groups or are not comparable between children and adults. The number of available observations per selected variable was BMI: 5,970; total cholesterol: 5,498; income-to-poverty ratio: 6,489.
+
+```{r}
+# Complete cases versus excluded adults: is the complete-case set comparable?
+adults_check <- adults %>%
+  mutate(complete = if_all(all_of(c(sel_vars, "RIAGENDR")), ~ !is.na(.x)))
+
+adults_check %>%
+  group_by(complete) %>%
+  summarise(n = n(),
+            mean_age   = mean(RIDAGEYR),
+            pct_female = mean(RIAGENDR == 2) * 100,
+            mean_pir   = mean(INDFMPIR, na.rm = TRUE))
+
+# Why are values missing? Interview only (RIDSTATR = 1) vs. interview + examination (2)
+table(adults$RIDSTATR)
+adults %>%
+  group_by(RIDSTATR) %>%
+  summarise(pct_with_cholesterol = mean(!is.na(LBXTC)) * 100)
+```
+
+Missing values were not imputed. First, much of the missingness is structural: 1,745 adults were interviewed but not examined (RIDSTATR = 1) and therefore have no BMI or cholesterol measurement, whereas 91% of examined adults have a cholesterol value; imputing a measurement that was never taken would create artificial data. Second, imputation methods such as mean or kNN imputation ignore the survey design and would add information for about 40% of the cholesterol values. Instead, each analysis uses complete cases for its own variables and reports the resulting sample size (n = 4,731 for the selected variables). To check that this does not introduce an obvious bias, the complete cases (4,731) were compared with the excluded adults (3,078): they were similar in age (53.9 vs 53.2 years) and sex (55.1% vs 55.6% female), with a slightly lower income-to-poverty ratio in the excluded group (2.98 vs 2.68). Results should nevertheless be interpreted with this limitation in mind.
+
+#Are there samples or features that behave unlike the rest? Is that a technical error or interesting biology?
+
+#Are there pre-processing steps needed on the data (normalization, log-transformation, standardization, filtering, etc)?
+
+```{r}
+iqr_out <- function(x) {
+  q <- quantile(x, c(.25, .75), na.rm = TRUE); i <- diff(q)
+  sum(x < q[1] - 1.5 * i | x > q[2] + 1.5 * i, na.rm = TRUE)
+}
+
+sapply(adults[sel_vars], iqr_out)
+sapply(adults[sel_vars], range, na.rm = TRUE)
+sum(adults$INDFMPIR == 5, na.rm = TRUE)
+sum(adults$RIDAGEYR == 80, na.rm = TRUE)
+```
+Among adults, the IQR rule flagged 173 BMI values and 77 total cholesterol values as extreme, but all remained within biologically plausible ranges (BMI 11.1–74.8 kg/m², total cholesterol 62–438 mg/dL) and were therefore considered genuine biological variation rather than technical errors. Two variables are top-coded by the survey: age (all participants ≥ 80 years are recorded as 80, n = 525) and the income-to-poverty ratio (values above 5 are recorded as 5, n = 1,616). 
+
+```{r}
+summary(adults$RIDAGEYR)
+summary(adults$BMXBMI)
+summary(adults$LBXTC)
+summary(adults$INDFMPIR)
+```
+```{r}
+par(mfrow = c(2,2))
+
+hist(adults$RIDAGEYR,
+     main = "Age")
+
+hist(adults$BMXBMI,
+     main = "BMI")
+
+hist(adults$LBXTC,
+     main = "Total cholesterol")
+
+hist(adults$INDFMPIR,
+     main = "Income-to-poverty ratio")
+```
+```{r}
+par(mfrow = c(2,2))
+
+boxplot(adults$RIDAGEYR,
+        main = "Age")
+
+boxplot(adults$BMXBMI,
+        main = "BMI")
+
+boxplot(adults$LBXTC,
+        main = "Total cholesterol")
+
+boxplot(adults$INDFMPIR,
+        main = "Income-to-poverty ratio")
+```
+Histograms and boxplots showed moderate right-skewness for BMI and mild for total cholesterol and an accumulation of the income-to-poverty ratio at its upper limit (top-coding), but no implausible values; no observations were removed.
+
+```{r}
+# Skewness of the selected variables, before and after log-transformation
+skew <- function(x) { x <- x[!is.na(x)]; mean((x - mean(x))^3) / sqrt(mean((x - mean(x))^2))^3 }
+
+sapply(adults[sel_vars], skew)
+skew(log(adults$BMXBMI))
+skew(log(adults$LBXTC))
+```
+```{r}
+# Standardisation (z-scores): mean 0, SD 1, so that variables on different scales contribute equally
+scaled_df <- adults %>%
+  select(all_of(sel_vars)) %>%
+  drop_na() %>%
+  mutate(across(everything(), ~ as.numeric(scale(.x))))
+
+bind_rows(
+  adults %>% select(all_of(sel_vars)) %>% pivot_longer(everything(), names_to = "variable", values_to = "value") %>%
+    mutate(stage = "Before standardisation"),
+  scaled_df %>% pivot_longer(everything(), names_to = "variable", values_to = "value") %>%
+    mutate(stage = "After standardisation")
+) %>%
+  mutate(stage = factor(stage, levels = c("Before standardisation", "After standardisation"))) %>%
+  ggplot(aes(x = variable, y = value)) +
+  geom_boxplot(outlier.alpha = 0.3) +
+  facet_wrap(~ stage, scales = "free_y") +
+  labs(title = "Selected variables before and after standardisation",
+       x = "Variable", y = "Value") +
+  theme_minimal()
+```
+The selected variables are measured on very different scales (e.g. total cholesterol ≈ 188 mg/dL versus income-to-poverty ratio ≈ 2.9), so they were standardised to z-scores (mean 0, SD 1) for PCA and machine-learning analyses, to avoid variables with a large range dominating the variance. Skewness was 1.23 for BMI, 0.55 for total cholesterol and close to 0 for age and the income-to-poverty ratio. A log-transformation reduced the skewness of BMI to 0.42, but no transformation was applied: BMI is only moderately skewed, it remains interpretable in kg/m², and linear regression assumes normally distributed residuals rather than predictors. This assumption is checked in part 2, and a log-transformation will be reconsidered if the residuals deviate clearly from normality. Count-based normalisation as used for RNA-seq data is not applicable to these survey measurements.
+
+Several preprocessing steps were applied. First, variables with more than 75% missing values were removed, reducing the dataset from 486 to 330 variables while retaining all 11,933 participants; the 75% cut-off lies in a cluster of variables from the same NHANES files that share the same missing participants, so the exact number of removed variables depends on the threshold. Second, all further exploration was restricted to adults (≥ 20 years). Third, hidden missing-value codes were assessed for the selected variables and did not require recoding. No outliers were removed. No transformation was applied because linear regression assumes normally distributed residuals rather than predictors, and this is checked in part 2. Finally, the selected variables are on different scales and are standardised (mean 0, SD 1) for PCA and machine-learning analyses. Missing values are not imputed: each analysis uses the complete cases for its own variables and reports the resulting sample size.
+
+#Do samples cluster by the biology you care about, or by a technical factor?
+```{r}
+library(ggfortify)
+pca_df <- adults %>%
+  select(RIAGENDR, RIDEXMON, all_of(sel_vars)) %>%
+  drop_na() %>%
+  mutate(
+    sex    = factor(RIAGENDR, levels = c(1, 2), labels = c("Male", "Female")),
+    period = factor(RIDEXMON, levels = c(1, 2), labels = c("Nov-Apr", "May-Oct"))
+  )
+
+nrow(pca_df)
+
+pca <- prcomp(pca_df %>% select(all_of(sel_vars)), scale. = TRUE)
+
+round(summary(pca)$importance, 3)
+round(pca$rotation[, 1:2], 2)
+```
+
+```{r}
+autoplot(pca, data = pca_df, colour = "sex", alpha = 0.4,
+         loadings = TRUE, loadings.label = TRUE) +
+  theme_minimal() +
+  labs(title = "PCA of adults coloured by sex")
+
+autoplot(pca, data = pca_df, colour = "period", alpha = 0.4) +
+  theme_minimal() +
+  labs(title = "PCA of adults coloured by examination period")
+```
+
+To investigate whether samples cluster by biological or technical factors, a principal component analysis (PCA) was performed on 4,731 adults with complete data for age, BMI, total cholesterol and income-to-poverty ratio (standardised). The first two components explained 28.2% and 25.3% of the variance (cumulative 53.5%); the variance was spread almost evenly over the four components, indicating that the variables are only weakly correlated and that PCA compresses these data little. PC1 was driven mainly by the income-to-poverty ratio, BMI and total cholesterol, and PC2 mainly by age. Samples showed no clear separation by sex or by examination period, as the groups overlapped almost completely in the first two components. This suggests that neither factor is a dominant source of variation in these variables. A technical batch effect cannot be fully excluded, because information on laboratory batches or analysers is not available in the public NHANES data.
+
+
+To explore potential relationships between the variables selected for the cardiometabolic framework, a correlation analysis was performed.
+```{r}
+corr_mat <- cor(adults[sel_vars], use = "pairwise.complete.obs")
+round(corr_mat, 2)
+
+corrplot(corr_mat, method = "color", type = "upper",
+         addCoef.col = "black", tl.col = "black")
+```
+A correlation analysis was performed on the selected continuous variables among adults. All pairwise correlations were weak (|r| ≤ 0.08): BMI correlated weakly negatively with the income-to-poverty ratio (r = −0.08) and total cholesterol (r = −0.04), and age was essentially uncorrelated with BMI and total cholesterol (r ≈ 0). No evidence of multicollinearity was found, so the variables provide largely distinct information for the subsequent multivariable analyses. When children were included, age and BMI correlated at r = 0.42, reflecting growth in childhood rather than an association in adults, which is why the analysis is restricted to adults.
+
+# Is the preprocessed dataset suitable for the types of questions you want to answer in the next parts?
+
+```{r}
+analysis_df <- adults %>%
+  select(SEQN, RIAGENDR, RIDEXMON, all_of(sel_vars))
+
+nrow(analysis_df)
+nrow(drop_na(analysis_df))
+
+lab_vars <- nhanes_codebook %>%
+  filter(component == "Laboratory", variable %in% names(adults)) %>%
+  pull(variable)
+
+miss_lab <- colMeans(is.na(adults[lab_vars])) * 100
+sum(miss_lab <= 50)
+```
+
+After preprocessing, the dataset contains 7,809 adults (≥ 20 years) and 330 variables, of which the selected cardiometabolic variables (age, sex, BMI, total cholesterol and income-to-poverty ratio) are available for 4,731 participants. This is sufficient for a multivariable regression (part 2). For the multiple-testing study (part 3), 254 laboratory variables with at most 50% missing values are available in adults, well above the required 20 features; some of these are the same measurement in different units and will be reduced to one version per measurement. For the machine-learning application (part 4), the dataset contains both continuous and categorical variables that can be used as outcome and predictors. Missing values were not imputed; each analysis uses the complete cases for its own variables and reports the resulting sample size. Limitations are the cross-sectional design, the top-coding of age (80 years) and the income-to-poverty ratio (5.0), the lack of information on lipid-lowering medication, and the fact that NHANES survey weights are not used.
+
+```{r}
+# Save the preprocessed data so that parts 2-4 can start from here
+saveRDS(adults, "adults_preprocessed.rds")     # all adults (>= 20 y), 330 variables
+saveRDS(analysis_df, "analysis_df.rds")        # selected cardiometabolic variables only
+``` 
+
+# Part 2: Formulate and test our own research question
+
+## Research question and hypothesis
+
+**Research question:** Is BMI associated with total cholesterol levels after adjusting for age, sex, and socioeconomic status among US adults aged 20 years and older?
+
+The outcome (dependent variable) is total cholesterol (`LBXTC`), which is continuous. BMI (`BMXBMI`) is the main explanatory variable and is continuous. Age (`RIDAGEYR`) and income-to-poverty ratio (`INDFMPIR`) are continuous adjustment variables. Sex (`RIAGENDR`) is categorical and will be treated as a factor in R. The analysis is restricted to adults aged 20 years and older, in line with the thematic focus established in Part 1.
+
+The word *independently* is avoided in the research question because adjustment for these variables does not establish that all possible confounding has been eliminated. The model estimates the association between BMI and total cholesterol conditional on the variables included.
+
+**Null hypothesis (H0):** The BMI coefficient is zero after adjusting for age, sex and income-to-poverty ratio (βBMI = 0).
+
+**Alternative hypothesis (H1):** The BMI coefficient is not zero after adjusting for age, sex and income-to-poverty ratio (βBMI ≠ 0).
+
+A two-sided hypothesis is used because the research question asks whether an association exists, without specifying its direction in advance.
+
+## Which statistical test/model will be used, and why?
+
+A **multiple linear regression model** will be used (`lm()` in R). This is appropriate because the outcome, total cholesterol, is continuous and the model includes more than one explanatory variable. The BMI coefficient estimates the association between BMI and total cholesterol while the other explanatory variables are held constant. The estimate, its 95% confidence interval and p-value will be reported.
+
+The initial model is:
+
+`LBXTC ~ BMXBMI + RIDAGEYR + sex + INDFMPIR`
+
+Age is initially included as a linear term. However, the relationship between age and cholesterol may not be strictly linear. Therefore, a second model will be assessed in which age is represented by both a linear and a quadratic term. This allows us to investigate whether the relationship with age is better represented by a curve rather than a straight line. Since age and age squared can be highly correlated, age will be centred before calculating the quadratic term, and multicollinearity will be assessed using the variance inflation factor (VIF).
+
+This is an explanatory/inferential analysis, not a prediction or machine-learning task. NHANES is a cross-sectional survey, so the results will be interpreted as associations and not as evidence that BMI causes changes in cholesterol.
+
+## Prepare the analysis dataset
+
+The analysis starts from `nhanes_75`, the dataset created during preprocessing. Only the variables needed for this research question are selected. Complete-case analysis is used for these variables, consistent with the preprocessing approach described above; the number of observations retained is reported explicitly.
+
+```{r}
+analysis_part2 <- nhanes_75 %>%
+  filter(RIDAGEYR >= 20) %>%
+  select(LBXTC, BMXBMI, RIDAGEYR, RIAGENDR, INDFMPIR) %>%
+  drop_na() %>%
+  mutate(
+    sex = factor(
+      RIAGENDR,
+      levels = c(1, 2),
+      labels = c("Male", "Female")
+    ),
+    # Centre age using the mean age in the complete-case analysis sample
+    age_c = RIDAGEYR - mean(RIDAGEYR)
+  )
+
+nrow(analysis_part2)
+summary(analysis_part2)
+```
+
+The analysis dataset contains `r nrow(analysis_part2)` complete adult observations. This is the sample size used in the regression models below. As described in Part 1, no imputation was performed; observations missing any of the selected variables are excluded from this particular analysis.
+
+## Explore the unadjusted relationship
+
+Before fitting the multivariable model, a scatterplot is used to explore the unadjusted relationship between BMI and total cholesterol. The fitted line is a simple linear trend and does not adjust for age, sex or socioeconomic status; therefore, this plot is exploratory and is not the final answer to the research question.
+
+```{r}
+ggplot(analysis_part2, aes(x = BMXBMI, y = LBXTC)) +
+  geom_point(alpha = 0.25) +
+  geom_smooth(method = "lm", se = TRUE) +
+  labs(
+    title = "Unadjusted association between BMI and total cholesterol",
+    x = "BMI (kg/m²)",
+    y = "Total cholesterol (mg/dL)"
+  ) +
+  theme_minimal()
+```
+
+## Fit the multiple linear regression model
+
+First, a model with a linear age term is fitted. This is the initial adjusted model and serves as the reference model for assessing whether a quadratic age term improves model fit.
+
+```{r}
+model_linear_age <- lm(
+  LBXTC ~ BMXBMI + age_c + sex + INDFMPIR,
+  data = analysis_part2
+)
+
+summary(model_linear_age)
+confint(model_linear_age, level = 0.95)
+```
+
+The main result of interest is the coefficient for `BMXBMI`. It represents the estimated difference in total cholesterol (mg/dL) associated with a one-unit increase in BMI (kg/m²), after adjusting for age, sex and income-to-poverty ratio.
+
+## Assess age non-linearity and multicollinearity
+
+Including both age and age squared can introduce multicollinearity because these two terms are mathematically related. To reduce this non-essential correlation, age is centred by subtracting its sample mean before squaring it. The centred quadratic term is then calculated as `age_c^2`.
+
+Centring changes the interpretation of the linear age coefficient: it represents the slope for age at the mean age of the analysis sample. It does not change the fitted values or overall fit of the model when the linear and quadratic terms are both included. Centring often reduces the correlation between the linear and squared terms, but it does not guarantee that all multicollinearity is eliminated.
+
+```{r}
+analysis_part2 <- analysis_part2 %>%
+  mutate(age_c_sq = age_c^2)
+
+# Compare the correlation before and after centring
+cor(
+  analysis_part2$RIDAGEYR,
+  analysis_part2$RIDAGEYR^2
+)
+
+cor(
+  analysis_part2$age_c,
+  analysis_part2$age_c_sq
+)
+```
+
+Next, a quadratic age model is fitted. The model includes BMI, centred age, centred age squared, sex and income-to-poverty ratio.
+
+```{r}
+model_quadratic_age <- lm(
+  LBXTC ~ BMXBMI + age_c + age_c_sq + sex + INDFMPIR,
+  data = analysis_part2
+)
+
+summary(model_quadratic_age)
+confint(model_quadratic_age, level = 0.95)
+```
+
+### Variance inflation factor (VIF)
+
+The VIF is used to assess whether a predictor can be explained by a linear combination of the other predictors in the model. Values close to 1 indicate little multicollinearity. Values above 5 are commonly treated as a warning sign, although this is a guideline rather than a strict cut-off.
+
+The VIFs below are calculated from the model matrix of the quadratic model. The values for `age_c` and `age_c_sq` are of particular interest. The VIFs for the other predictors are also shown to provide an overview of multicollinearity in the model.
+
+```{r}
+X <- model.matrix(model_quadratic_age)[, -1, drop = FALSE]
+
+vif_values <- sapply(seq_len(ncol(X)), function(j) {
+  other_predictors <- X[, -j, drop = FALSE]
+  auxiliary_model <- lm(X[, j] ~ other_predictors)
+  1 / (1 - summary(auxiliary_model)$r.squared)
+})
+
+names(vif_values) <- colnames(X)
+vif_values
+```
+
+The correlation between centred age and its squared term and the corresponding VIF values should be interpreted together. A lower correlation and lower VIF after centring would indicate that centring has reduced the non-essential multicollinearity between the polynomial age terms. If the VIF remains high, this should be reported rather than assuming that centring has solved the problem. Multicollinearity is a concern about the precision and stability of coefficient estimates; it does not by itself establish whether the quadratic age term is needed.
+
+### Compare the linear and quadratic age models
+
+The linear and quadratic models are nested because the quadratic model adds only the squared age term. They can therefore be compared using an F-test with `anova()`. This tests whether adding the quadratic age term significantly improves model fit, conditional on the other variables in the model.
+
+```{r}
+age_model_comparison <- anova(model_linear_age, model_quadratic_age)
+age_model_comparison
+```
+
+If the p-value for the model comparison is below 0.05, there is statistical evidence that including the quadratic age term improves model fit. In that case, the quadratic age model will be selected. If the p-value is 0.05 or higher, there is insufficient evidence that the quadratic term improves model fit, and the simpler linear age model will be retained. This decision should also be considered alongside the model diagnostics and the VIF results; statistical significance alone does not guarantee that a model is appropriate.
+
+```{r}
+quadratic_age_p <- age_model_comparison$`Pr(>F)`[2]
+
+use_quadratic_age <- !is.na(quadratic_age_p) && quadratic_age_p < 0.05
+
+model_final <- if (use_quadratic_age) {
+  model_quadratic_age
+} else {
+  model_linear_age
+}
+
+if (use_quadratic_age) {
+  "Selected model: quadratic age model"
+} else {
+  "Selected model: linear age model"
+}
+
+summary(model_final)
+```
+
+## Check the assumptions of the linear model
+
+The assumptions will be assessed using the standard diagnostic plots for the selected final model. The outcome and predictors do not themselves have to be normally distributed; the normality check concerns the model residuals.
+
+```{r}
+par(mfrow = c(2, 2))
+plot(model_final)
+par(mfrow = c(1, 1))
+```
+
+The diagnostic plots will be inspected for:
+
+- **Linearity:** the residuals-versus-fitted plot should not show a systematic curve. Including a quadratic age term allows a curved age relationship, but it does not automatically guarantee that all relationships in the model are linear.
+- **Homoscedasticity:** the spread of residuals should be approximately constant across fitted values.
+- **Residual normality:** the Q-Q plot should follow the reference line reasonably well.
+- **Influential observations:** the residual and leverage diagnostics should be checked for observations that may strongly influence the fitted model.
+
+If substantial deviations are observed, they will be described and the interpretation will be made cautiously. No transformation or outlier removal will be applied automatically without justification.
+
+## Visualise the adjusted association
+
+To visualise the BMI coefficient from the selected multivariable model, predicted cholesterol values are calculated across the observed BMI range while age is held at its sample mean, income-to-poverty ratio is held at its sample mean and sex is held at the reference category (Male). Since age is centred, its centred value is zero at the sample mean. The ribbon represents the 95% confidence interval for the fitted mean. This is an adjusted model-based illustration, not a raw-data scatterplot or a causal effect.
+
+```{r}
+bmi_grid <- data.frame(
+  BMXBMI = seq(
+    min(analysis_part2$BMXBMI),
+    max(analysis_part2$BMXBMI),
+    length.out = 100
+  ),
+  age_c = 0,
+  age_c_sq = 0,
+  sex = factor("Male", levels = levels(analysis_part2$sex)),
+  INDFMPIR = mean(analysis_part2$INDFMPIR)
+)
+
+predicted_cholesterol <- cbind(
+  bmi_grid,
+  predict(
+    model_final,
+    newdata = bmi_grid,
+    interval = "confidence",
+    level = 0.95
+  )
+)
+
+ggplot(predicted_cholesterol, aes(x = BMXBMI, y = fit)) +
+  geom_ribbon(aes(ymin = lwr, ymax = upr), alpha = 0.2) +
+  geom_line(linewidth = 1) +
+  labs(
+    title = "Adjusted association between BMI and total cholesterol",
+    subtitle = "Age and income-to-poverty ratio held at their means; sex held at Male",
+    x = "BMI (kg/m²)",
+    y = "Predicted total cholesterol (mg/dL)"
+  ) +
+  theme_minimal()
+```
+
+## Results and interpretation of the fitted model
+
+The BMI coefficient from the selected model is the primary estimate for the research question. It represents the estimated difference in total cholesterol (mg/dL) associated with a one-unit increase in BMI (kg/m²), after adjusting for age, sex and income-to-poverty ratio.
+
+```{r}
+final_summary <- summary(model_final)
+bmi_estimate <- coef(model_final)["BMXBMI"]
+bmi_se <- final_summary$coefficients["BMXBMI", "Std. Error"]
+bmi_t <- final_summary$coefficients["BMXBMI", "t value"]
+bmi_p <- final_summary$coefficients["BMXBMI", "Pr(>|t|)"]
+bmi_ci <- confint(model_final, "BMXBMI", level = 0.95)
+model_r2 <- final_summary$r.squared
+model_adj_r2 <- final_summary$adj.r.squared
+
+data.frame(
+  BMI_coefficient = bmi_estimate,
+  standard_error = bmi_se,
+  t_value = bmi_t,
+  p_value = bmi_p,
+  CI_lower = bmi_ci[1],
+  CI_upper = bmi_ci[2],
+  R_squared = model_r2,
+  adjusted_R_squared = model_adj_r2
+)
+```
+
+The estimated BMI coefficient is **`r round(bmi_estimate, 4)` mg/dL per 1 kg/m² BMI** (standard error = `r round(bmi_se, 4)`; t = `r round(bmi_t, 3)`; p = `r signif(bmi_p, 4)`). Its 95% confidence interval is **`r round(bmi_ci[1], 4)` to `r round(bmi_ci[2], 4)` mg/dL per kg/m²**.
+
+`r if (bmi_p < 0.05) "Because the p-value is below 0.05 and the 95% confidence interval does not include zero, the null hypothesis for the BMI coefficient is rejected. In this sample, BMI showed a statistically significant adjusted association with total cholesterol." else "Because the p-value is 0.05 or higher, there is insufficient evidence to reject the null hypothesis for the BMI coefficient. In this sample, the analysis does not provide sufficient evidence of an adjusted association between BMI and total cholesterol."`
+
+The direction and magnitude of the association should be interpreted using the coefficient and its confidence interval, not the p-value alone. The model R-squared is **`r round(model_r2, 4)`** (adjusted R-squared = **`r round(model_adj_r2, 4)`**), indicating the proportion of variation in total cholesterol explained by the predictors included in the selected model. A low R-squared does not automatically invalidate an estimated association, because the main objective is to assess the adjusted BMI association rather than to predict cholesterol precisely.
+
+
+## Additional exploratory analysis: compare the top 10% of BMI with the remaining 90%
+
+As an additional exploratory analysis, participants are divided into two groups based on the 90th percentile of BMI in the complete-case adult analysis sample. Participants with a BMI at or above this cut-off are classified as the **top 10% BMI group**, while the remaining participants form the **bottom 90% group**.
+
+An adjusted linear regression model is then used to compare total cholesterol between these two groups. The model retains the same adjustment variables and the same age specification (linear or quadratic) as the selected primary model. This makes the additional analysis consistent with the main analysis, while changing BMI from a continuous predictor to a two-category group variable.
+
+```{r}
+# Calculate the 90th percentile of BMI in the analysis sample
+bmi_90th_percentile <- as.numeric(
+  quantile(analysis_part2$BMXBMI, probs = 0.90, na.rm = TRUE)
+)
+
+# Classify participants into the top 10% or bottom 90% BMI group
+analysis_part2 <- analysis_part2 %>%
+  mutate(
+    high_BMI_group = factor(
+      ifelse(BMXBMI >= bmi_90th_percentile, "Top 10%", "Bottom 90%"),
+      levels = c("Bottom 90%", "Top 10%")
+    )
+  )
+
+# Show the BMI cut-off and the number of participants in each group
+bmi_90th_percentile
+table(analysis_part2$high_BMI_group)
+```
+
+The adjusted model is created by replacing the continuous BMI variable in the selected primary model with the categorical BMI group variable. The reference category is the bottom 90% group. Therefore, the coefficient for `high_BMI_groupTop 10%` estimates the adjusted mean difference in total cholesterol (mg/dL) between the top 10% BMI group and the bottom 90% group.
+
+```{r}
+model_top10_BMI <- update(
+  model_final,
+  . ~ . - BMXBMI + high_BMI_group,
+  data = analysis_part2
+)
+
+summary(model_top10_BMI)
+confint(model_top10_BMI, level = 0.95)
+```
+
+The estimate, confidence interval and p-value for the top 10% group are extracted below.
+
+```{r}
+top10_term <- "high_BMI_groupTop 10%"
+
+top10_estimate <- coef(model_top10_BMI)[top10_term]
+top10_se <- summary(model_top10_BMI)$coefficients[top10_term, "Std. Error"]
+top10_p <- summary(model_top10_BMI)$coefficients[top10_term, "Pr(>|t|)"]
+top10_ci <- confint(model_top10_BMI, top10_term, level = 0.95)
+
+data.frame(
+  BMI_group_difference_mg_dL = top10_estimate,
+  standard_error = top10_se,
+  p_value = top10_p,
+  CI_lower = top10_ci[1],
+  CI_upper = top10_ci[2]
+)
+```
+
+The adjusted difference in total cholesterol between the top 10% BMI group and the bottom 90% group is **`r round(top10_estimate, 3)` mg/dL** (95% CI: `r round(top10_ci[1], 3)` to `r round(top10_ci[2], 3)`; p = `r signif(top10_p, 4)`). A positive estimate indicates higher adjusted total cholesterol in the top 10% BMI group, whereas a negative estimate indicates lower adjusted total cholesterol.
+
+`r if (top10_p < 0.05) "The difference is statistically significant at the 0.05 level. This provides evidence of an adjusted difference in total cholesterol between the two BMI groups in this analysis sample." else "The difference is not statistically significant at the 0.05 level. This analysis therefore does not provide sufficient evidence of an adjusted difference in total cholesterol between the two BMI groups."`
+
+This analysis is considered exploratory and complementary to the primary model. Categorising BMI discards information about differences within each group and the 90th-percentile cut-off is a sample-based threshold, not a clinical definition of obesity. Because the top 10% group is smaller, its estimate may also be less precise. Ties at the cut-off can mean that the top group does not contain exactly 10% of participants. The analysis does not remove additional confounding: it adjusts for the same variables as the primary model. The result should therefore be interpreted alongside, and not instead of, the main analysis using BMI as a continuous variable.
+
+
+## Additional analysis: BMI and individual lipid components (triglycerides, LDL and HDL)
+
+Total cholesterol combines cholesterol carried by different lipoproteins and therefore does not show whether BMI is associated with each lipid component in the same direction. To explore this, three additional outcomes are examined separately:
+
+- **Triglycerides:** `LBXTLG` (mg/dL)
+- **LDL cholesterol:** `LBDLDL` (mg/dL)
+- **HDL cholesterol:** `LBDHDD` (mg/dL)
+
+For each outcome, two adjusted regression analyses are performed. First, BMI is included as a continuous predictor in the adult population with complete data for that lipid outcome and the adjustment variables. Second, the top 10% BMI group is compared with the remaining 90%, using the same BMI cut-off calculated in the primary Part 2 analysis (`bmi_90th_percentile`). Both analyses adjust for the same age specification selected in the primary model, sex and income-to-poverty ratio.
+
+Because triglycerides and LDL cholesterol are measured in a fasting subsample, their analyses contain fewer participants than the HDL analysis. Each outcome therefore uses its own complete-case sample. The sample sizes and group counts are reported so that this difference is transparent.
+
+```{r}
+# Lipid outcomes available in the merged NHANES dataset
+lipid_variables <- c(
+  "Triglycerides" = "LBXTLG",
+  "LDL cholesterol" = "LBDLDL",
+  "HDL cholesterol" = "LBDHDD"
+)
+
+# Use the same age specification selected for the primary Part 2 model
+age_adjustment <- if (use_quadratic_age) {
+  "age_c + age_c_sq"
+} else {
+  "age_c"
+}
+
+lipid_results_list <- lapply(names(lipid_variables), function(lipid_name) {
+
+  outcome_var <- unname(lipid_variables[lipid_name])
+
+  # Outcome-specific complete-case sample
+  lipid_data <- nhanes_75 %>%
+    filter(RIDAGEYR >= 20) %>%
+    select(all_of(c(
+      outcome_var, "BMXBMI", "RIDAGEYR", "RIAGENDR", "INDFMPIR"
+    ))) %>%
+    drop_na() %>%
+    mutate(
+      sex = factor(
+        RIAGENDR,
+        levels = c(1, 2),
+        labels = c("Male", "Female")
+      ),
+      # Use the same centring reference as the primary Part 2 sample
+      age_c = RIDAGEYR - mean(analysis_part2$RIDAGEYR),
+      age_c_sq = age_c^2,
+      high_BMI_group = factor(
+        ifelse(BMXBMI >= bmi_90th_percentile, "Top 10%", "Bottom 90%"),
+        levels = c("Bottom 90%", "Top 10%")
+      )
+    )
+
+  # Model 1: BMI as a continuous predictor
+  continuous_formula <- as.formula(
+    paste(outcome_var, "~ BMXBMI +", age_adjustment, "+ sex + INDFMPIR")
+  )
+  model_continuous <- lm(continuous_formula, data = lipid_data)
+
+  # Model 2: compare the top 10% BMI group with the bottom 90%
+  group_formula <- as.formula(
+    paste(outcome_var, "~ high_BMI_group +", age_adjustment, "+ sex + INDFMPIR")
+  )
+  model_group <- lm(group_formula, data = lipid_data)
+
+  group_term <- grep(
+    "^high_BMI_group",
+    names(coef(model_group)),
+    value = TRUE
+  )
+
+  continuous_ci <- confint(model_continuous, "BMXBMI", level = 0.95)
+  group_ci <- confint(model_group, group_term, level = 0.95)
+
+  data.frame(
+    Lipid = lipid_name,
+    N = nrow(lipid_data),
+    Bottom_90_n = sum(lipid_data$high_BMI_group == "Bottom 90%"),
+    Top_10_n = sum(lipid_data$high_BMI_group == "Top 10%"),
+    BMI_coefficient = unname(coef(model_continuous)["BMXBMI"]),
+    BMI_CI_lower = continuous_ci[1],
+    BMI_CI_upper = continuous_ci[2],
+    BMI_p_value = summary(model_continuous)$coefficients[
+      "BMXBMI", "Pr(>|t|)"
+    ],
+    BMI_model_R2 = summary(model_continuous)$r.squared,
+    Top10_adjusted_difference = unname(coef(model_group)[group_term]),
+    Top10_CI_lower = group_ci[1],
+    Top10_CI_upper = group_ci[2],
+    Top10_p_value = summary(model_group)$coefficients[
+      group_term, "Pr(>|t|)"
+    ],
+    Top10_model_R2 = summary(model_group)$r.squared,
+    Mean_bottom90 = mean(
+      lipid_data[[outcome_var]][lipid_data$high_BMI_group == "Bottom 90%"]
+    ),
+    Mean_top10 = mean(
+      lipid_data[[outcome_var]][lipid_data$high_BMI_group == "Top 10%"]
+    )
+  )
+})
+
+lipid_results <- bind_rows(lipid_results_list)
+
+knitr::kable(
+  lipid_results,
+  digits = 3,
+  caption = "Adjusted associations between BMI and individual lipid components"
+)
+```
+
+The following values are the results obtained from the supplied merged NHANES dataset using the models above. The coefficients are adjusted for age (using the selected linear or quadratic specification), sex and income-to-poverty ratio. R-squared refers to the full model.
+
+| Lipid outcome | N | Continuous BMI: coefficient (95% CI) | p-value | R² |
+|---|---:|---:|---:|---:|
+| Triglycerides | 2,653 | +1.525 (1.063 to 1.987) | 1.18 × 10⁻¹⁰ | 0.0463 |
+| LDL cholesterol | 2,624 | −0.135 (−0.325 to 0.055) | 0.163 | 0.0612 |
+| HDL cholesterol | 4,731 | −0.591 (−0.643 to −0.539) | 2.12 × 10⁻¹⁰³ | 0.2086 |
+
+| Lipid outcome | Top 10% vs bottom 90%: adjusted difference (95% CI) | p-value | R² |
+|---|---:|---:|---:|
+| Triglycerides | +8.074 (−3.135 to 19.283) | 0.158 | 0.0320 |
+| LDL cholesterol | −6.703 (−11.270 to −2.136) | 0.00404 | 0.0634 |
+| HDL cholesterol | −6.292 (−7.604 to −4.980) | 8.23 × 10⁻²¹ | 0.1426 |
+
+For the group comparisons, the outcome-specific sample sizes were 2,388 participants in the bottom 90% and 265 in the top 10% for triglycerides; 2,360 and 264 for LDL; and 4,256 and 475 for HDL, respectively.
+
+### Interpretation of the lipid-component analyses
+
+The continuous-BMI model estimates the adjusted change in the lipid outcome associated with a one-unit increase in BMI. The group model estimates the adjusted mean difference between the top 10% BMI group and the remaining 90%. The R-squared values refer to the full regression models, including all adjustment variables; they do not represent the proportion explained by BMI alone.
+
+In the current analysis sample, the results show different patterns across the lipid components:
+
+- **Triglycerides:** BMI has a positive and statistically significant association when treated as a continuous variable. However, the adjusted difference between the top 10% BMI group and the remaining 90% is not statistically significant. This suggests that the positive association across the full BMI range does not necessarily translate into a clearly different value for the top 10% group alone.
+- **LDL cholesterol:** The continuous BMI association is not statistically significant. In the group analysis, however, the top 10% BMI group has a statistically significantly lower adjusted LDL cholesterol level than the remaining 90%. These findings are not necessarily contradictory: the continuous model estimates an overall linear trend, whereas the group model compares the upper BMI tail with everyone else and can reflect a non-linear pattern.
+- **HDL cholesterol:** BMI is negatively associated with HDL cholesterol in the continuous model, and the top 10% BMI group also has a significantly lower adjusted HDL cholesterol level than the remaining 90%. This is consistent with the commonly described pattern of lower HDL cholesterol in people with higher BMI.
+
+These results help explain why total cholesterol may show a negative association with BMI even though triglycerides tend to be higher. Total cholesterol combines several lipid components, and the components do not necessarily change in the same direction. In particular, lower HDL and the observed lower LDL in the top BMI group may contribute to a lower total cholesterol value, while higher triglycerides may contribute in the opposite direction. The group means come from outcome-specific samples, however, so they should not be added together to reconstruct total cholesterol.
+
+The triglyceride and LDL analyses have substantially smaller sample sizes because these measurements are available only for a fasting subsample. The results may therefore be less precise and may not be directly comparable with the HDL and total-cholesterol analyses, which use larger samples. In addition, the analyses are unweighted ordinary linear regressions and do not account for the NHANES complex survey design. These findings should consequently be interpreted as exploratory associations in the available complete-case samples, not as causal effects or population-representative estimates.
+
+## Critical assessment of the model assumptions (following Lesson 3)
+
+As shown in Lesson 3 (slide 23), the linear-model assumptions are checked by plotting the fitted model (`plot(model_final)`), which provides the four standard diagnostic plots. The assumptions must be evaluated from these plots rather than inferred from the R-squared or the p-value.
+
+- **Linearity:** The residuals-versus-fitted plot should show residuals scattered around zero without a systematic curve or pattern. The original BMI–cholesterol scatterplot is useful for examining the crude relationship, but it does not assess the adjusted relationship on its own. If the quadratic age model is selected, this supports a non-linear age relationship; it does not establish that the relationship between BMI and cholesterol is non-linear.
+- **Constant variance (homoscedasticity):** In the residuals-versus-fitted and scale-location plots, the vertical spread should be approximately constant. If the spread changes across fitted values, constant variance may be imperfect. This should be noted rather than described as definitively satisfied.
+- **Normality of residuals:** The Q-Q plot should follow the reference line. Departures, particularly in the tails, indicate that residuals are not perfectly normally distributed. With a large sample, the coefficient estimate may still be informative, but departures should be acknowledged when discussing inference.
+- **Influential observations:** The residuals-versus-leverage plot and Cook's distance help identify observations that may unduly influence the model. High leverage alone does not establish that an observation should be removed. Investigate influential cases if needed; do not delete observations solely because they are unusual.
+- **Multicollinearity:** The correlation between centred age and its squared term and the VIF values should be considered. Centring is intended to reduce non-essential collinearity between these polynomial terms. It does not remove all possible collinearity among the predictors.
+
+A supplementary residual scatterplot can make the linearity and variance checks easier to show in the report:
+
+```{r}
+diagnostic_df <- data.frame(
+  fitted = fitted(model_final),
+  residuals = residuals(model_final),
+  BMI = analysis_part2$BMXBMI
+)
+
+ggplot(diagnostic_df, aes(x = fitted, y = residuals)) +
+  geom_point(alpha = 0.25) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_smooth(method = "loess", se = FALSE) +
+  labs(
+    title = "Residuals versus fitted values",
+    x = "Fitted total cholesterol (mg/dL)",
+    y = "Residuals (mg/dL)"
+  ) +
+  theme_minimal()
+```
+
+**Important interpretation:** R-squared measures the proportion of variation explained by the model; it is not a test of linearity and cannot replace a scatterplot or residual diagnostics. The choice between the linear and quadratic age specification is based on the nested model comparison, while the VIF analysis evaluates potential multicollinearity.
+
+## Conclusion and limitations
+
+This analysis investigates whether BMI is associated with total cholesterol among US adults aged 20 years and older, after adjustment for age, sex and income-to-poverty ratio. A multiple linear regression model with a linear age term is compared with a model that also includes centred age squared. The final model is selected based on the nested model comparison, while VIF values are used to assess multicollinearity involving the age terms.
+
+The conclusion about the BMI association is based on the BMI coefficient, its 95% confidence interval and its p-value in the selected model. Statistical significance does not necessarily indicate a large or clinically important association, and the R-squared describes explanatory power rather than whether the BMI coefficient is valid. Because NHANES is cross-sectional, no causal conclusion can be drawn.
+
+Important limitations are the cross-sectional nature of NHANES, complete-case analysis (which may introduce bias if missingness is informative), top-coding of age and income-to-poverty ratio described in Part 1, and the absence of adjustment for lipid-lowering medication in this model. The project notes that NHANES survey weights were not used; therefore, this ordinary `lm()` analysis does not account for the complex survey design and should not be presented as a fully survey-weighted population estimate.
+
+#Part 3: Multiple testing study 
+
+##Packages and data
+
+```{r}
+library(tidyverse)
+library(broom)     # tidy model output
+install.packages("ggrepel")
+library(ggrepel)   # non-overlapping labels in plots CHECK THIS PART 
+
+nhanes_merged   <- read_csv("./data/NHANES_20212023_merged_filtered 1.csv")
+nhanes_codebook <- read_csv("./data/NHANES_20212023_codebook_filtered 1.csv")
+```
+
+**What happens:** we load the same two files as in Part 1.
+
+# 1. Research question and contrast of interest
+
+**Contrast of interest:** the association between **total cholesterol (LBXTC, mg/dL)** and each of many other cardiometabolic / biochemical / haematological features.
+
+**Model used per feature (identical for every feature):**
+
+`feature_z ~ cholesterol_z + age + sex` (ordinary linear regression, `lm`)
+
+* `feature_z` = the feature after (optional) log-transformation and z-scoring.
+* `cholesterol_z` = total cholesterol, z-scored. Its coefficient is the **contrast of interest**: the      
+  change in the feature (in SD units) for a 1 SD higher total cholesterol.
+* Age and sex are included as adjustment variables, because both influence cholesterol and almost every
+  other biomarker. Without them an association could just reflect "older people have both".
+* **Null hypothesis per feature (H0):** the cholesterol coefficient = 0 (no linear association after
+  adjustment for age and sex).
+
+Why this design? Cholesterol is continuous, so we use it as a continuous predictor instead of cutting it into "high" and "low" groups (which throws away information). Because every feature gets the same model and every feature is standardised, the effect sizes (betas) are directly comparable across features.
+
+# 2. Build the analysis dataset
+
+```{r}
+# Reuse the Part 1 decision: remove variables with > 75% missing values
+miss_pct  <- colMeans(is.na(nhanes_merged)) * 100
+nhanes_75 <- nhanes_merged[, miss_pct <= 75]
+
+# Analysis sample: adults with a measured total cholesterol
+dat <- nhanes_75 %>%
+  filter(RIDAGEYR >= 20, !is.na(LBXTC), !is.na(RIAGENDR)) %>%
+  mutate(
+    sex = factor(RIAGENDR, levels = c(1, 2), labels = c("Male", "Female")),
+    tc_z = as.numeric(scale(LBXTC))      # standardised cholesterol (predictor)
+  )
+
+nrow(dat)   # number of participants in the analysis = 5498
+table(dat$sex) ## Sex distribution in the analysis sample: Male = 2481 participants (45.1%) and Female = 3017 participants (54.9%)
+```
+
+**What happens:** we keep adults (>= 20 y) with a total cholesterol value. Adults only, because children have different reference ranges and many measurements are only taken in adults, which would otherwise create age-driven artefacts. The sex variable is converted from the NHANES code (1/2) to a labelled factor.
+
+# 3. Remove uninformative features (BEFORE testing, independent of cholesterol)
+
+**Important:** every filter below uses only information about the *feature itself* (missingness, number of unique values, variance, correlation with other features) and **never** cholesterol. Filtering on the outcome/predictor before testing would bias the p-values (they would look too good).
+
+## 3a. Define the candidate features
+
+```{r}
+labels <- nhanes_codebook %>% select(variable, label, component)
+
+# Variables that are not biological features: IDs, survey weights, the predictor itself, covariates,
+# and variables mathematically derived from total cholesterol (LDL is calculated from TC => circular),
+# and fasting duration (a technical sampling variable)
+not_features <- c("SEQN", "RIDAGEYR", "RIAGENDR", "LBXTC", "LBDTCSI", "tc_z",
+                  "LBXSCH", "LBDSCHSI",          # same analyte (cholesterol) measured on another sample
+                  "PHAFSTHR", "PHAFSTMN",
+                  "LBDLDL", "LBDLDLSI", "LBDLDLM", "LBDLDMSI", "LBDLDLN", "LBDLDNSI")
+
+candidates <- dat %>%
+  select(where(is.numeric)) %>%        # BPAOARM (character) is dropped automatically
+  names() %>%
+  setdiff(not_features)
+
+candidates <- candidates[!str_detect(candidates, "^WT")]     # survey weights
+
+# also drop all Demographics-component variables (e.g. income ratio, household info)
+demo_vars  <- labels$variable[labels$component == "Demographics"]
+candidates <- setdiff(candidates, demo_vars)
+
+length(candidates) #271 candidate biological features
+```
+
+**What happens:** We start from all numeric variables and remove IDs, survey weights, demographic variables, the outcome variable itself (total cholesterol), and variables directly derived from total cholesterol (e.g. LDL cholesterol). Including such derived variables would lead to circular associations because they are mathematically linked to the outcome. LDL is associated with the total cholestrol because to calculate LDL = total cholesterol - HDL - (triglycerides/5). If you include LDL, you'll see a strong association, but that's not because LDL is an independent biological predictor. It's because total cholesterol is already included in the calculation of LDL.
+
+## 3b. Filter on sample size, variability and type
+* Sample size (sufficient data): we keep variables with at least 500 non-missing observations 
+* Variability (sufficient spread): standard deviation must be greater than zero. When everyone has exactly the same value: then that variable can never be related to cholesterol. A linear model needs variation to estimate the relationship
+*Type (continuous variable): at least 15 distinct values. This is a practical rule for selecting variables that behave like continuous measurements. 
+
+```{r}
+feature_info <- tibble(variable = candidates) %>%
+  mutate(
+    n_obs    = map_int(variable, ~ sum(!is.na(dat[[.x]]))),
+    n_unique = map_int(variable, ~ n_distinct(dat[[.x]], na.rm = TRUE)),
+    sd       = map_dbl(variable, ~ sd(dat[[.x]], na.rm = TRUE))
+  )
+
+# Criteria (label-independent):
+#  - at least 500 participants with a value  -> enough power / stable estimate
+#  - at least 15 distinct values              -> continuous-like (drops binary / ordinal codes)
+#  - SD > 0                                   -> not constant
+feature_info <- feature_info %>%
+  mutate(pass_filter = n_obs >= 500 & n_unique >= 15 & !is.na(sd) & sd > 0)
+
+table(feature_info$pass_filter) #103 FALSE, 168 TRUE 
+#103 features did not meet at least one of the quality criteria and were removed (37,6 %)
+#168 features met all the criteria and were retrained for further analysis (62,4 %) 
+feature_info %>% filter(!pass_filter) %>% arrange(n_obs) %>% head(10)
+
+kept1 <- feature_info %>% filter(pass_filter)
+```
+
+**What happens:** we drop features with too few observations, too few distinct values to be treated as
+continuous, or no variability. A linear model on a 3-level questionnaire code would be inappropriate.We retain only variables with at least 500 observed values, at least 15 distinct values, and non-zero variability. These criteria remove sparsely measured variables, categorical questionnaire codes, and constant variables, leaving features that can reasonably be analysed as continuous predictors in a linear regression framework.
+
+Of the 271 candidate biological features, 168 passed the quality filters and were retained for analysis. The remaining 103 features were excluded because they had too many missing values, too few distinct values, or no variability.
+
+## 3c. Remove duplicate features (same measurement in different units)
+
+NHANES often stores the same measurement twice (e.g. mg/dL and mmol/L). Testing both would count one
+hypothesis twice and distort the multiple-testing correction. *Summarized*: this block performs an additional quality check: it removes duplicate measurements that essentially contain the same information.
+
+```{r}
+cm <- cor(dat[kept1$variable], use = "pairwise.complete.obs") #Measuring correlation matrix 
+
+# Greedy approach: go through features from most to fewest observations,
+# keep a feature only if it is not (almost) identical to one already kept
+ord  <- kept1 %>% arrange(desc(n_obs)) %>% pull(variable) #the variables are sorted by the number of observations, the variable with the most data is therefore given priority.
+
+#A variable is retained only if it does not correlate nearly perfectly with a variable already retained.
+#Threshold is r < 0.99 
+#r = 1 > duplicate > remove 
+#r = -1 > duplicate in different scale > remove 
+#r = 0.995 > remove 
+#r = 0.95 > keep
+#Why do this? NHANES dataset often stores the same biomarker in different units.
+kept <- character() 
+for (v in ord) {
+  if (length(kept) == 0 || all(abs(cm[v, kept]) < 0.99, na.rm = TRUE)) kept <- c(kept, v)
+}
+
+features <- kept
+cat("Candidates:", length(candidates),
+    "| after sample-size/variability filter:", nrow(kept1),
+    "| after removing duplicates:", length(features), "\n")
+```
+
+**What happens:** features with |r| >= 0.99 to an already-kept feature are treated as duplicates and removed. The final number of features is the number of hypotheses (**m**) tested.
+
+After the sample-size and variability filters, 168 candidate features remained. We then removed near-duplicate measurements by excluding variables with an absolute correlation of at least 0.99 with a previously retained feature. This reduced the feature set to 133 unique biological measurements, resulting in 131 hypotheses being tested.
+
+# 4. Pre-processing per feature: log-transform and standardize
+
+Most laboratory values are right-skewed (e.g. CRP, triglycerides, insulin, urinary albumin). A linear model
+assumes roughly symmetric residuals, so highly skewed features are log-transformed. The rule only looks at the feature's own distribution (skewness > 1), not at cholesterol.
+
+```{r}
+skew <- function(x) { x <- x[!is.na(x)]; mean((x - mean(x))^3) / sd(x)^3 }
+
+prep_feature <- function(x) {
+  logged <- FALSE
+  if (skew(x) > 1 && min(x, na.rm = TRUE) >= 0) {
+    shift <- if (min(x, na.rm = TRUE) == 0) min(x[x > 0], na.rm = TRUE) / 2 else 0
+    x <- log(x + shift)
+    logged <- TRUE
+  }
+  list(z = as.numeric(scale(x)), logged = logged)
+}
+
+# Which features are log-transformed?
+transform_tbl <- tibble(variable = features,
+                        log_transformed = map_lgl(features, ~ prep_feature(dat[[.x]])$logged))
+table(transform_tbl$log_transformed)
+```
+
+**What happens:** skewed, non-negative features are log-transformed; then every feature is z-scored
+(mean 0, SD 1). Standardising makes the betas comparable between a feature in mg/dL and one in percent.
+
+Before fitting the regression models, each biomarker was assessed for skewness. Features with a skewness greater than 1 were automatically log-transformed to reduce the influence of extreme values and improve the approximation to a normal distribution. When variables contained zero values, a small offset was added before applying the logarithmic transformation.
+
+Of the tested biomarkers, 81 features (61.8%) met the predefined criterion for log transformation, whereas 50 features (38.2%) were analyzed on their original scale. After this preprocessing step, all features were standardized (z-scored), allowing direct comparison of effect sizes across biomarkers.
+
+This procedure was applied only to the outcome biomarkers and not to the cholesterol exposure variable. The purpose was to improve model stability and reduce the impact of highly skewed biomarker distributions while maintaining a consistent interpretation of regression coefficients across all analyses.
+
+# 5. Fit the same model to every feature
+
+```{r}
+skew <- function(x) { x <- x[!is.na(x)]; mean((x - mean(x))^3) / sd(x)^3 }
+
+prep_feature <- function(x) {
+  logged <- FALSE
+  if (skew(x) > 1 && min(x, na.rm = TRUE) >= 0) {
+    shift <- if (min(x, na.rm = TRUE) == 0) min(x[x > 0], na.rm = TRUE) / 2 else 0
+    x <- log(x + shift)
+    logged <- TRUE
+  }
+  list(z = as.numeric(scale(x)), logged = logged)
+}
+
+fit_feature <- function(v) {
+  p <- prep_feature(dat[[v]])
+  d <- tibble(y = p$z, tc_z = dat$tc_z, age = dat$RIDAGEYR, sex = dat$sex)
+  m <- lm(y ~ tc_z + age + sex, data = d)
+  tidy(m, conf.int = TRUE) %>%
+    filter(term == "tc_z") %>%
+    mutate(variable = v, n = nobs(m), log_transformed = p$logged)
+}
+
+results <- map_dfr(features, fit_feature) %>%
+  left_join(labels, by = "variable") %>%
+  select(variable, label, component, n, log_transformed,
+         beta = estimate, std.error, conf.low, conf.high, statistic, p.value)
+
+nrow(results)   # number of features tested
+```
+
+**What happens:** for each feature we fit `y ~ cholesterol_z + age + sex` and extract only the cholesterol
+coefficient (beta, 95% CI, t-statistic, raw p-value). `n` differs per feature, because each biomarker was
+measured in a different NHANES subsample.
+
+The same regression model (y ~ cholesterol_z + age + sex) was fitted to each of the 131 features. For each model, the association between cholesterol and the feature was summarized using the beta coefficient, 95% confidence interval, t-statistic, and p-value. Thus, a total of 131 hypotheses were tested.
+
+# 6. Multiple testing correction
+
+Because we tested a large number of features (131 biomarkers), using the raw p-values alone would substantially increase the risk of false-positive findings. If no true associations existed, we would still expect approximately: 0.05×133 ≈ 6.7 significant results purely by chance at a significance level of 0.05.
+
+To account for multiple hypothesis testing, we applied two standard correction methods:
+
+**Bonferroni Correction**
+
+The Bonferroni correction controls the family-wise error rate (FWER), which is the probability of obtaining at least one false-positive result across all tests. This method adjusts the p-values by multiplying them by the number of tests performed. Because it is very conservative, it provides strong protection against false positives but may reduce statistical power.
+
+**Benjamini-Hochberg False Discovery Rate (BH-FDR)**
+
+The Benjamini-Hochberg (BH) procedure controls the false discovery rate (FDR), which is the expected proportion of false positives among all findings declared significant. This approach is less conservative than Bonferroni and is commonly used in exploratory analyses involving many correlated biomarkers.
+
+```{r}
+results <- results %>%
+  mutate(
+    p_bonferroni = p.adjust(p.value, method = "bonferroni"),
+    q_BH         = p.adjust(p.value, method = "BH")      # Benjamini-Hochberg FDR
+  ) %>%
+  arrange(p.value)
+
+m <- nrow(results)
+cat("Features tested:", m, "\n") #131 tested features 
+cat("Raw p < 0.05:            ", sum(results$p.value      < 0.05), "\n") #Raw p < 0.05 = 96
+cat("Bonferroni p < 0.05:     ", sum(results$p_bonferroni < 0.05), "\n") #Bonferroni p < 0.05 = 67
+cat("BH FDR q < 0.05:         ", sum(results$q_BH         < 0.05), "\n") #BH FDR q < 0.05 = 92 
+```
+
+**What happens:** with m tests at alpha = 0.05 we expect about 0.05 x m false positives even if nothing is
+associated, so raw p-values cannot be used. Two corrections are shown:
+
+* **Bonferroni** controls the chance of *any* false positive (family-wise error rate). Very strict.
+* **Benjamini-Hochberg (BH)** controls the *false discovery rate*: among the features called significant,
+  at most about 5% are expected to be false positives. It is less strict and is the usual choice in
+  exploratory work with many correlated features. **We use q < 0.05 (BH) as the main criterion.**
+  
+The Bonferroni correction resulted in fewer significant associations because of its stricter control of false positives. The BH-FDR approach retained more significant findings while still controlling the expected proportion of false discoveries.
+
+The fact that 92 of the 131 biomarkers remained significant after BH-FDR correction suggests that the observed associations are unlikely to be explained solely by random variation due to multiple testing. Even under the stricter Bonferroni correction, 67 biomarkers remained significant, indicating robust associations between total cholesterol levels and a substantial number of biomarkers after adjustment for age and sex.
+
+For the remainder of the analysis, BH-FDR q < 0.05 was used as the primary significance criterion, as it provides an appropriate balance between controlling false positives and maintaining statistical power in high-dimensional biomarker analyses.
+
+# 7. Visualisations
+
+## 7a. P-value histogram (sanity check)
+
+```{r}
+ggplot(results, aes(x = p.value)) +
+  geom_histogram(binwidth = 0.05, boundary = 0, fill = "steelblue", color = "black") +
+  labs(title = "Distribution of raw p-values",
+       x = "Raw p-value", y = "Number of features") +
+  theme_minimal()
+```
+
+A spike near 0 with a roughly flat remainder means there are real associations. A flat histogram would mean
+no signal at all.
+
+More information: A spike near 0 with a roughly flat remainder suggests the presence of real associations between total cholesterol and many biomarkers. Under the null hypothesis, p-values would be uniformly distributed, resulting in a flat histogram. The observed excess of small p-values indicates that the data contain substantially more significant associations than would be expected by chance alone.
+
+*Interpretation*
+
+To assess the overall distribution of statistical significance across all tested biomarkers, a histogram of the raw p-values was created. Under the global null hypothesis (i.e., if none of the biomarkers were associated with cholesterol), p-values would be expected to follow a roughly uniform distribution between 0 and 1.
+
+The histogram shows a strong accumulation of p-values close to zero, with a particularly large spike in the first interval (0.00-0.05). This pattern indicates that many biomarkers are associated with total cholesterol levels beyond what would be expected by chance alone.
+
+The excess of small p-values is consistent with the regression results, where 98 of 133 biomarkers (73.7%) had a raw p-value below 0.05. Furthermore, a large proportion of these associations remained significant after multiple testing correction (69 biomarkers after Bonferroni correction and 94 biomarkers after Benjamini-Hochberg FDR correction).
+
+Overall, the p-value distribution provides a useful sanity check, suggesting the presence of a substantial number of genuine associations between total cholesterol and the tested biomarkers rather than a pattern driven solely by random variation.
+
+## 7b. Volcano plot
+
+```{r, fig.width=9, fig.height=6}
+# Convert the codebook labels from latin1 to UTF-8 (removes invalid characters)
+results <- results %>%
+  mutate(label = iconv(label, from = "latin1", to = "UTF-8", sub = ""))
+
+results <- results %>%
+  mutate(significant = q_BH < 0.05,
+         short_label = str_trunc(label, 30))
+
+top_lab <- results %>% slice_min(p.value, n = 15)
+
+ggplot(results, aes(x = beta, y = -log10(p.value), color = significant)) +
+  geom_point(alpha = 0.7) +
+  geom_hline(yintercept = -log10(max(results$p.value[results$q_BH < 0.05], 0.05)),
+             linetype = "dashed") +
+  geom_vline(xintercept = 0, linetype = "dotted") +
+  geom_text_repel(data = top_lab, aes(label = short_label), size = 3, max.overlaps = 20,
+                  show.legend = FALSE) +
+  scale_color_manual(values = c("FALSE" = "grey60", "TRUE" = "firebrick"),
+                     labels = c("q >= 0.05", "q < 0.05 (BH)")) +
+  labs(title = "Association of total cholesterol with each feature",
+       subtitle = "Adjusted for age and sex; dashed line = BH significance cut-off",
+       x = "Beta (SD change in feature per 1 SD higher cholesterol)",
+       y = "-log10(raw p-value)", color = NULL) +
+  theme_minimal()
+```
+
+
+To visualize both the strength and statistical significance of the associations, a volcano plot was created. Each point represents one biomarker. The x-axis shows the regression coefficient (β), representing the change in the standardized biomarker value per one standard deviation increase in total cholesterol, adjusted for age and sex. The y-axis shows the statistical significance as −log10(raw p-value), with larger values indicating stronger evidence against the null hypothesis.
+
+Biomarkers highlighted in red remained significant after Benjamini-Hochberg false discovery rate (BH-FDR) correction (q < 0.05), whereas grey points did not survive multiple testing correction. The horizontal dashed line indicates the BH significance threshold, while the vertical dotted line at β = 0 separates positive from negative associations.
+
+Most significant associations were positive, indicating that higher cholesterol levels were associated with higher values of many biomarkers. The strongest associations were observed for lipid-related measures, including triglycerides, total cholesterol, and HDL cholesterol, which is biologically expected given their close relationship with lipid metabolism. Several hematological and cardiovascular measurements, such as hemoglobin, hematocrit, and diastolic blood pressure, also showed significant positive associations.
+
+The asymmetric distribution of points, with many highly significant biomarkers located on the positive side of the x-axis, suggests that increasing total cholesterol is associated with widespread changes across multiple physiological systems. The large number of biomarkers remaining significant after FDR correction (94 out of 133 tested features) indicates that these findings are unlikely to be explained by chance alone.
+
+**Interpretation**
+
+* Points further from β = 0 indicate stronger effects.
+* Points higher on the plot indicate stronger statistical evidence.
+* Red points represent biomarkers that remain significant after correcting for multiple testing (BH-FDR q <
+  0.05).
+* The concentration of red points on the positive side suggests that higher total cholesterol is associated
+  with higher levels of many biomarkers, particularly those involved in lipid metabolism.
+
+## 7c. Forest plot of the top 20 features
+
+```{r, fig.width=8, fig.height=7}
+top25 <- results %>% slice_min(p.value, n = 25) #Ik heb wat meer genomen dan 20 aangezien NA en cholesterol in de top20 aanwezig zijn, maar klinkt onlogisch om die te gebruiken
+
+ggplot(top25, aes(x = beta, y = reorder(short_label, beta), color = significant)) +
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  scale_color_manual(values = c("FALSE" = "grey60", "TRUE" = "firebrick")) +
+  labs(title = "Top 25 features: effect size and 95% CI",
+       x = "Beta (SD per 1 SD cholesterol)", y = NULL, color = "BH q < 0.05") +
+  theme_minimal()
+```
+To examine the magnitude and precision of the strongest associations, a forest plot was created for the 20 biomarkers with the smallest p-values. The points represent the estimated regression coefficients (β), while the horizontal lines show the corresponding 95% confidence intervals. All models were adjusted for age and sex, and effect sizes are expressed as the change in the standardized biomarker value per one standard deviation increase in total cholesterol.
+
+The vertical dashed line at β = 0 represents the null hypothesis of no association. Biomarkers whose confidence intervals do not cross this line have statistically significant associations with cholesterol. Consistent with the previous analyses, all top-ranked biomarkers remained significant after Benjamini-Hochberg false discovery rate correction (q < 0.05).
+
+The strongest positive associations were observed for total cholesterol, triglycerides, and HDL cholesterol, which is biologically plausible given their direct involvement in lipid metabolism. Additional significant associations were found for butyrylcholinesterase activity, hemoglobin, hematocrit, and several diastolic blood pressure measurements. These findings suggest that higher cholesterol levels are associated not only with lipid-related biomarkers but also with broader physiological and cardiovascular characteristics.
+
+The relatively narrow confidence intervals for the most significant biomarkers indicate precise effect estimates and provide further support for the robustness of the observed associations.
+
+**Interpretation**
+* The dot represents the estimated effect size (β).
+* The horizontal line represents the 95% confidence interval.
+* The vertical dashed line at β = 0 indicates no association.
+* Confidence intervals that do not cross zero provide evidence of a statistically significant association.
+* Biomarkers further to the right have stronger positive associations with total cholesterol.
+* The narrow confidence intervals of the top biomarkers indicate high precision of the estimated effects.
+
+# 8. Results table
+
+The results table summarizes the regression analyses for all 133 tested features. For each biomarker, the table reports the sample size (n), estimated regression coefficient (β), 95% confidence interval, raw p-value, and Benjamini-Hochberg adjusted q-value.
+
+The regression coefficient represents the expected change in the standardized biomarker value associated with a one standard deviation increase in total cholesterol, after adjustment for age and sex. The confidence intervals provide an indication of the precision of the estimated effects, while the adjusted q-values account for multiple testing.
+
+```{r}
+results %>%
+  select(variable, label, n, beta, conf.low, conf.high, p.value, q_BH) %>%
+  mutate(across(c(beta, conf.low, conf.high), ~ round(.x, 3)),
+         p.value = signif(p.value, 3), q_BH = signif(q_BH, 3)) %>%
+  head(25)
+
+# Save the full table for the report
+#The complete results table was exported as a CSV file (part3_results.csv) and provides a comprehensive overview of the associations between total cholesterol and all tested biomarkers
+write_csv(results, "./data/part3_results.csv")
+```
+
+Among the 133 biomarkers tested, the strongest associations with total cholesterol were observed for other lipid-related measures. As expected, triglycerides showed the largest positive association (β = 0.302, 95% CI: 0.277-0.328), followed by butyrylcholinesterase concentration (β = 0.227, 95% CI: 0.201-0.253), butyrylcholinesterase activity (β = 0.226, 95% CI: 0.200-0.252), and direct HDL cholesterol (β = 0.224, 95% CI: 0.200-0.249).
+
+In addition to lipid-related biomarkers, higher total cholesterol was associated with several hematological measures, including hemoglobin (β = 0.196, 95% CI: 0.174-0.219) and hematocrit (β = 0.186, 95% CI: 0.163-0.209). Positive associations were also observed for all three diastolic blood pressure measurements, with effect sizes ranging from β = 0.184 to β = 0.188.
+
+The biomarker palmitoleic acid (16:1n-7) was also positively associated with total cholesterol (β = 0.168, 95% CI: 0.142-0.194). All reported confidence intervals excluded zero, indicating statistically significant positive associations.
+
+Overall, the strongest associations were observed for biomarkers related to lipid metabolism, whereas smaller but consistent associations were found for blood pressure, hematological markers, and fatty acid composition. These findings suggest that higher total cholesterol levels are linked not only to lipid profiles but also to broader physiological characteristics.
+
+*Summarized*
+
+Higher total cholesterol levels were most strongly associated with lipid-related biomarkers, particularly triglycerides and HDL cholesterol. Significant positive associations were also observed for butyrylcholinesterase measures, hemoglobin, hematocrit, diastolic blood pressure, and palmitoleic acid. All top-ranked biomarkers showed positive effect sizes and confidence intervals that did not cross zero, indicating robust associations after adjustment for age and sex.
+
+# 9. Optional checks (robustness)
+
+```{r}
+# (a) Do the conclusions change without adjustment for age and sex?
+fit_unadj <- function(v) {
+  p <- prep_feature(dat[[v]])
+  m <- lm(p$z ~ dat$tc_z)
+  tidy(m) %>% filter(term == "dat$tc_z") %>% mutate(variable = v)
+}
+unadj <- map_dfr(features, fit_unadj) %>%
+  mutate(q_BH_unadj = p.adjust(p.value, "BH")) %>%
+  select(variable, beta_unadj = estimate, q_BH_unadj)
+
+compare <- results %>% left_join(unadj, by = "variable")
+sum(compare$q_BH < 0.05 & compare$q_BH_unadj < 0.05)   # significant in both (87)
+
+# (b) Residual check for the strongest feature
+top_var <- results$variable[1]
+p <- prep_feature(dat[[top_var]])
+m_top <- lm(p$z ~ dat$tc_z + dat$RIDAGEYR + dat$sex)
+par(mfrow = c(1, 2)); plot(m_top, which = 1:2)
+```
+
+Sensitivity analyses showed that 87 biomarkers remained significant both before and after adjustment for age and sex, supporting the robustness of the findings. Residual diagnostics indicated minor deviations from normality and the presence of a few outliers, but no major violations of the linear regression assumptions were observed. Consequently, the overall conclusions appear robust.
+
+**Effect of adjustment for age and sex**
+
+As a sensitivity analysis, all models were re-estimated without adjustment for age and sex. The majority of significant associations remained significant in both analyses. Specifically, 87 biomarkers were significant after Benjamini-Hochberg correction in both the adjusted and unadjusted models.
+
+This finding indicates that the main results are largely robust to adjustment for age and sex. While these covariates may influence the magnitude of some associations, the overall pattern of relationships between total cholesterol and the tested biomarkers remained largely unchanged.
+
+**Residual Diagnostics**
+
+Diagnostic plots were examined for the strongest association identified in the analysis. The residuals-versus-fitted plot showed a largely random scatter around zero, suggesting that the assumption of linearity was reasonably satisfied. Although there was some increase in residual variability at higher fitted values and a few potential outliers, no major systematic pattern was observed.
+
+The Q-Q plot revealed deviations from the theoretical normal distribution, particularly in the upper tail where several observations showed larger residual values than expected. This indicates that the residuals were not perfectly normally distributed. However, given the large sample size (approximately 5,500 participants), linear regression estimates are generally robust to moderate departures from residual normality.
+
+Overall, the diagnostic checks suggest that the model assumptions were reasonably well satisfied and that the main conclusions are unlikely to be driven by violations of regression assumptions.
+
+#Part 4: Machine learning 
+
+```{r}
+library(readr)
+write_csv(adults, "./data/NHANES_preprocessed.csv")
+
+```
