@@ -1262,3 +1262,8 @@ The Q-Q plot revealed deviations from the theoretical normal distribution, parti
 
 Overall, the diagnostic checks suggest that the model assumptions were reasonably well satisfied and that the main conclusions are unlikely to be driven by violations of regression assumptions.
 
+
+```{r}
+write_csv(adults, "./data/NHANES_preprocessed.csv")
+``` 
+

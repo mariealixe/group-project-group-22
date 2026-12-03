@@ -11,8 +11,8 @@ library(corrplot)
 ```
 
 ```{r}
-nhanes_merged <- read_csv("NHANES_20212023_merged_filtered 1.csv")
-nhanes_codebook <- read_csv("NHANES_20212023_codebook_filtered 1.csv")
+nhanes_merged <- read_csv("/Users/lauradeborger/Downloads/group project/group-project-group-22/data/NHANES_20212023_merged_filtered 1.csv")
+nhanes_codebook <- read_csv("/Users/lauradeborger/Downloads/group project/group-project-group-22/data/NHANES_20212023_codebook_filtered 1.csv")
 
 nrow(nhanes_merged)
 ncol(nhanes_merged)
@@ -435,4 +435,8 @@ After preprocessing, the dataset contains 7,809 adults (≥ 20 years) and 330 va
 # Save the preprocessed data so that parts 2-4 can start from here
 saveRDS(adults, "adults_preprocessed.rds")     # all adults (>= 20 y), 330 variables
 saveRDS(analysis_df, "analysis_df.rds")        # selected cardiometabolic variables only
+``` 
+
+```{r}
+write_csv(adults, "./data/NHANES_preprocessed.csv")
 ``` 
