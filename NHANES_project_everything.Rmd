@@ -6,8 +6,12 @@ date: "2026-11-19"
 
 ```{r}
 library(tidyverse) 
-library(dplyr)
 library(corrplot)
+library(ggfortify)
+```
+
+```{r}
+theme_set(theme_minimal(base_size = 11))
 ```
 # Part 1
 ```{r}
@@ -20,9 +24,11 @@ n_distinct(nhanes_merged$SEQN)
 ```
 The dataset contained 11,933 observations and 486 variables. The participant identifier (SEQN) was unique for all observations, indicating that no duplicate participants were present in the dataset.
 
+read_csv() initially reported parsing issues for LBXHCG and DBQ073D; both variables are almost completely empty and are removed by the 75% filter.
+
 ## How many samples and features are there, and what is each variable type (nominal, ordinal, continuous, discrete)?
 
-What does the dataset look like? 
+### Overview of dataset
 ```{r}
 glimpse(nhanes_merged)
 ```
@@ -102,8 +108,6 @@ Applying different missing-value thresholds showed that 156 variables contained 
 
 The distribution of missingness across all variables was visualised to investigate whether missing values were evenly distributed throughout the dataset.
 ```{r}
-library(ggplot2)
-
 missing_df <- data.frame(
   variable = names(nhanes_merged),
   missing_pct = colMeans(is.na(nhanes_merged)) * 100
@@ -207,7 +211,18 @@ table(nhanes_codebook$component[
 ```
 Most excluded variables originated from the laboratory component (n = 115), followed by questionnaire variables (n = 24), examination variables (n = 12) and demographic variables (n = 5). This suggests that the threshold primarily removes highly specialised laboratory measurements and selected questionnaire variables with limited data availability, while retaining the majority of demographic and examination information
 
-## thematic focus 
+```{r}
+# Sensitivity of the 75% threshold: missingness within adults only
+adult_missing_pct <- nhanes_merged %>%
+  filter(RIDAGEYR >= 20) %>%
+  summarise(across(everything(), ~ mean(is.na(.x)) * 100)) %>%
+  pivot_longer(everything(), names_to = 'variable', values_to = 'adult_missing_pct')
+
+sum(adult_missing_pct$adult_missing_pct > 75)   # expected: 68
+```
+The number of variables exceeding the 75% threshold decreased from 156 (all participants) to 68 when only adults were considered. This shows that age-related eligibility criteria contribute substantially to the observed missingness. To maintain a consistent preprocessing workflow across all project parts, the filter based on the full dataset was nevertheless retained.
+
+## Thematic focus: cardiometabolic health
 Given the large number of retained variables (n = 330), a thematic focus was necessary for subsequent analyses. We chose to focus on cardiometabolic health, as the dataset contained a combination of demographic variables, anthropometric measurements and laboratory biomarkers that are known to be associated with cardiovascular and metabolic disease risk. This theme is well represented within the NHANES dataset and provides suitable variables for multivariable modelling, multiple-testing analyses and machine-learning applications in later project stages
 
 Within this cardiometabolic framework, age (RIDAGEYR), sex (RIAGENDR), BMI (BMXBMI), total cholesterol (LBXTC) and income-to-poverty ratio (INDFMPIR) were selected as candidate variables for further exploration. These variables are biologically relevant, commonly used in epidemiological research and potentially suitable for addressing multivariable research questions in the subsequent project parts.
@@ -362,14 +377,13 @@ bind_rows(
        x = "Variable", y = "Value") +
   theme_minimal()
 ```
-The selected variables were measured on very different scales and were therefore standardised to z-scores for exploratory PCA. BMI showed moderate right-skewness (1.23), which was reduced by log-transformation; however, no transformation was applied because predictors do not need to be normally distributed for linear regression. Instead, residual diagnostics were evaluated in Part 2 to assess model assumptions.
+The selected variables were measured on very different scales (e.g. total cholesterol ≈ 188 mg/dL versus income-to-poverty ratio ≈ 2.9) and were therefore standardised to z-scores (mean 0, SD 1) for the exploratory PCA and for later machine-learning analyses. Skewness was 1.23 for BMI, 0.55 for total cholesterol and close to 0 for age and the income-to-poverty ratio. A log-transformation reduced the skewness of BMI to 0.42, but no transformation was applied: BMI remains interpretable in kg/m², and linear regression requires normally distributed residuals, not normally distributed predictors. Residual diagnostics are therefore evaluated in Part 2.
 
-### preprocessing steps 
-Several preprocessing steps were applied. First, variables with more than 75% missing values were removed, reducing the dataset from 486 to 330 variables while retaining all 11,933 participants; the 75% cut-off lies in a cluster of variables from the same NHANES files that share the same missing participants, so the exact number of removed variables depends on the threshold. Second, all further exploration was restricted to adults (≥ 20 years). Third, hidden missing-value codes were assessed for the selected variables and did not require recoding. No outliers were removed. No transformation was applied because linear regression assumes normally distributed residuals rather than predictors, and this is checked in part 2. Finally, the selected variables are on different scales and are standardised (mean 0, SD 1) for PCA and machine-learning analyses. Missing values are not imputed: each analysis uses the complete cases for its own variables and reports the resulting sample size.
+### Summary of preprocessing steps 
+Several preprocessing steps were applied. First, variables with more than 75% missing values were removed, reducing the dataset from 486 to 330 variables while retaining all 11,933 participants; the 75% cut-off lies in a cluster of variables from the same NHANES files that share the same missing participants, so the exact number of removed variables depends on the threshold. Second, all further exploration was restricted to adults (≥ 20 years). Third, hidden missing-value codes were assessed for the selected variables and did not require recoding. No outliers were removed. No transformation was applied because linear regression assumes normally distributed residuals rather than predictors, and this is checked in part 2. Finally, the selected variables are on different scales and are standardised (mean 0, SD 1) for PCA. Missing values are not imputed: each analysis uses the complete cases for its own variables and reports the resulting sample size.
 
 ## Do samples cluster by the biology you care about, or by a technical factor?
 ```{r}
-library(ggfortify)
 pca_df <- adults %>%
   select(RIAGENDR, RIDEXMON, all_of(sel_vars)) %>%
   drop_na() %>%
@@ -408,7 +422,7 @@ round(corr_mat, 2)
 corrplot(corr_mat, method = "color", type = "upper",
          addCoef.col = "black", tl.col = "black")
 ```
-A correlation analysis was performed on the selected continuous variables among adults. All pairwise correlations were weak (|r| ≤ 0.08): BMI correlated weakly negatively with the income-to-poverty ratio (r = −0.08) and total cholesterol (r = −0.04), and age was essentially uncorrelated with BMI and total cholesterol (r ≈ 0). No evidence of multicollinearity was found, so the variables provide largely distinct information for the subsequent multivariable analyses. When children were included, age and BMI correlated at r = 0.42, reflecting growth in childhood rather than an association in adults, which is why the analysis is restricted to adults.
+A correlation analysis was performed on the selected continuous variables among adults. All pairwise correlations were weak (|r| ≤ 0.08): BMI correlated weakly negatively with the income-to-poverty ratio (r = −0.08) and total cholesterol (r = −0.04), and age was essentially uncorrelated with BMI and total cholesterol (r ≈ 0). No strong pairwise correlations were observed, suggesting that severe multicollinearity was unlikely. The variables provide largely distinct information for the subsequent multivariable analyses. When children were included, age and BMI correlated at r = 0.42, reflecting growth in childhood rather than an association in adults, which is why the analysis is restricted to adults.
 
 ## Is the preprocessed dataset suitable for the types of questions you want to answer in the next parts?
 
