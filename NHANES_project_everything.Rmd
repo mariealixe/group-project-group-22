@@ -13,7 +13,7 @@ library(ggfortify)
 ```{r}
 theme_set(theme_minimal(base_size = 11))
 ```
-# Part 1
+# Part 1: Preprocessing 
 ```{r}
 nhanes_merged <- read_csv("data/NHANES_20212023_merged_filtered 1.csv")
 nhanes_codebook <- read_csv("data/NHANES_20212023_codebook_filtered 1.csv")
@@ -1222,14 +1222,41 @@ For the remainder of the analysis, BH-FDR q < 0.05 was used as the primary signi
 
 # 7. Visualisations
 
-## 7a. P-value histogram (sanity check)
+## 7a. P-value histogram (sanity check) 
 
 ```{r}
-ggplot(results, aes(x = p.value)) +
+install.packages("patchwork")
+library(patchwork)
+
+#Labels opschonen en korte unieke labels maken
+
+results <- results %>%
+  mutate(
+    label = iconv(label, from = "latin1", to = "UTF-8", sub = ""),
+    significant = q_BH < 0.05,
+    short_label = label %>%
+      str_remove("\\s*\\([^)]*\\)\\s*$") %>% # eenheid tussen haakjes achteraan weg
+      str_squish() %>%
+      str_trunc(35),
+    short_label = make.unique(short_label) # voorkomt dubbele labels
+)
+
+# Correcte BH-grens: grootste raw p-waarde die nog significant is
+bh_cut <- max(results$p.value[results$significant])
+
+# Label de 8 sterkste hits + de 2 sterkste negatieve associaties
+top_lab <- bind_rows(
+  slice_min(results, p.value, n = 8),
+  slice_min(results, beta, n = 2)
+) %>% distinct(variable, .keep_all = TRUE)
+
+#Histogram
+p_hist <- ggplot(results, aes(x = p.value)) +
   geom_histogram(binwidth = 0.05, boundary = 0, fill = "steelblue", color = "black") +
-  labs(title = "Distribution of raw p-values",
-       x = "Raw p-value", y = "Number of features") +
-  theme_minimal()
+  labs(x = "Raw p-value", y = "Number of features") +
+  theme_minimal(base_size = 10)
+
+p_hist
 ```
 
 A spike near 0 with a roughly flat remainder means there are real associations. A flat histogram would mean
@@ -1249,31 +1276,46 @@ Overall, the p-value distribution provides a useful sanity check, suggesting the
 
 ## 7b. Volcano plot
 
-```{r, fig.width=9, fig.height=6}
+```{r}
 # Convert the codebook labels from latin1 to UTF-8 (removes invalid characters)
 results <- results %>%
   mutate(label = iconv(label, from = "latin1", to = "UTF-8", sub = ""))
 
 results <- results %>%
-  mutate(significant = q_BH < 0.05,
-         short_label = str_trunc(label, 30))
+  mutate(
+    significant = q_BH < 0.05,
+    short_label = label %>%
+      str_remove("\\s*\\([^)]*\\)\\s*$") %>%
+      str_squish() %>%
+      str_trunc(35),
+    short_label = make.unique(short_label)
+)
 
-top_lab <- results %>% slice_min(p.value, n = 15)
+bh_cut <- max(results$p.value[results$significant])
+
+# 8 stongest hits + 2 strongest negative associations
+
+top_lab <- bind_rows(
+  slice_min(results, p.value, n = 8),
+  slice_min(results, beta, n = 2)
+  ) %>% distinct(variable, .keep_all = TRUE)
 
 ggplot(results, aes(x = beta, y = -log10(p.value), color = significant)) +
   geom_point(alpha = 0.7) +
-  geom_hline(yintercept = -log10(max(results$p.value[results$q_BH < 0.05], 0.05)),
-             linetype = "dashed") +
+  geom_hline(yintercept = -log10(bh_cut), linetype = "dashed") +
   geom_vline(xintercept = 0, linetype = "dotted") +
-  geom_text_repel(data = top_lab, aes(label = short_label), size = 3, max.overlaps = 20,
-                  show.legend = FALSE) +
+  geom_text_repel(data = top_lab, aes(label = short_label), size = 3,
+                  max.overlaps = Inf, show.legend = FALSE) +
   scale_color_manual(values = c("FALSE" = "grey60", "TRUE" = "firebrick"),
-                     labels = c("q >= 0.05", "q < 0.05 (BH)")) +
-  labs(title = "Association of total cholesterol with each feature",
-       subtitle = "Adjusted for age and sex; dashed line = BH significance cut-off",
-       x = "Beta (SD change in feature per 1 SD higher cholesterol)",
-       y = "-log10(raw p-value)", color = NULL) +
-  theme_minimal()
+                     labels = c("q ≥ 0.05", "q < 0.05 (BH)")) +
+  labs(x = "β (SD change in feature per 1 SD higher cholesterol)",
+       y = expression(-log[10]~"(raw p-value)"), color = NULL) +
+  theme_minimal(base_size = 10) +
+  theme(legend.position = "bottom")
+
+
+# Control point: amount positive vs negative significant hits
+table(sign(results$beta[results$significant]))
 ```
 
 
@@ -1294,18 +1336,27 @@ The asymmetric distribution of points, with many highly significant biomarkers l
 * The concentration of red points on the positive side suggests that higher total cholesterol is associated
   with higher levels of many biomarkers, particularly those involved in lipid metabolism.
 
-## 7c. Forest plot of the top 20 features
+## 7c. Hits per domain
 
-```{r, fig.width=8, fig.height=7}
-top25 <- results %>% slice_min(p.value, n = 25) #Ik heb wat meer genomen dan 20 aangezien NA en cholesterol in de top20 aanwezig zijn, maar klinkt onlogisch om die te gebruiken
+```{r}
+results <- results %>%
+  mutate(domain = case_when(
+    str_detect(label, regex("triglycer|HDL|LDL", ignore_case = TRUE)) ~ "Lipids",
+    str_detect(label, regex("acid \\(C", ignore_case = TRUE)) ~ "Fatty acids",
+    str_detect(label, regex("diastolic|systolic|pulse", ignore_case = TRUE)) ~ "Blood pressure",
+    str_detect(label, regex("hemoglobin|hematocrit|red blood|red cell|white blood|platelet|lymph|neutro|mono|eosi
+                            n|baso|corpuscular|nucleated", ignore_case = TRUE)) ~ "Haematology",
+    str_detect(label, regex("calcium|magnesium|iron|selenium|manganese|lead|cadmium|mercury|sodium|potassium|chlo
+                            ride|phosph|bicarb", ignore_case = TRUE)) ~ "Minerals & metals",
+    str_detect(label, regex("hormone|testosterone|estr|FSH|LH|SHBG|androstene|progesterone|DHEA|mullerian", ignor
+                            e_case = TRUE)) ~ "Hormones",
+    str_detect(label, regex("glucose|insulin|glycohemoglobin|uric|creatinine|urea|albumin|bilirubin|transferase|p
+    hosphatase|aminotransferase|protein|globulin|ferritin|CRP|cholinesterase", ignore_case = TRUE)) ~ "Metabolic, liv
+    er & kidney",
+    TRUE ~ "Other"
+    ))
 
-ggplot(top25, aes(x = beta, y = reorder(short_label, beta), color = significant)) +
-  geom_pointrange(aes(xmin = conf.low, xmax = conf.high)) +
-  geom_vline(xintercept = 0, linetype = "dashed") +
-  scale_color_manual(values = c("FALSE" = "grey60", "TRUE" = "firebrick")) +
-  labs(title = "Top 25 features: effect size and 95% CI",
-       x = "Beta (SD per 1 SD cholesterol)", y = NULL, color = "BH q < 0.05") +
-  theme_minimal()
+table(results$domain) # controleer en pas eventueel aan
 ```
 To examine the magnitude and precision of the strongest associations, a forest plot was created for the 20 biomarkers with the smallest p-values. The points represent the estimated regression coefficients (β), while the horizontal lines show the corresponding 95% confidence intervals. All models were adjusted for age and sex, and effect sizes are expressed as the change in the standardized biomarker value per one standard deviation increase in total cholesterol.
 
@@ -1330,11 +1381,17 @@ The results table summarizes the regression analyses for all 133 tested features
 The regression coefficient represents the expected change in the standardized biomarker value associated with a one standard deviation increase in total cholesterol, after adjustment for age and sex. The confidence intervals provide an indication of the precision of the estimated effects, while the adjusted q-values account for multiple testing.
 
 ```{r}
-results %>%
-  select(variable, label, n, beta, conf.low, conf.high, p.value, q_BH) %>%
-  mutate(across(c(beta, conf.low, conf.high), ~ round(.x, 3)),
-         p.value = signif(p.value, 3), q_BH = signif(q_BH, 3)) %>%
-  head(25)
+top_table <- results %>%
+  slice_min(p.value, n = 10) %>%
+  transmute(
+    Feature = short_label,
+    n,
+    `β (95% CI)` = sprintf("%.2f (%.2f; %.2f)", beta, conf.low, conf.high),
+    `q (BH)` = format.pval(q_BH, digits = 2)
+    )
+
+knitr::kable(top_table,
+caption = "Table 1. Top 10 features associated with total cholesterol (adjusted for age and sex).")
 
 # Save the full table for the report
 #The complete results table was exported as a CSV file (part3_results.csv) and provides a comprehensive overview of the associations between total cholesterol and all tested biomarkers
