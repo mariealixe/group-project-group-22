@@ -1024,11 +1024,11 @@ Children have different reference ranges, and many measurements are only availab
 ## 3a. Define the candidate features
 
 ```{r}
-labels <- nhanes_codebook %>% select(variable, label, component)
+var_labels <- nhanes_codebook %>% select(variable, label, component)
 
-# Variables that are not biological features: IDs, survey weights, the predictor itself, covariates,
-# and variables mathematically derived from total cholesterol (LDL is calculated from TC => circular),
-# and fasting duration (a technical sampling variable)
+# Variables that are not biological features: IDs, survey weights, the predictor itself,
+# covariates, variables mathematically derived from total cholesterol (LDL is calculated
+# from total cholesterol => circular) and fasting duration (a technical sampling variable)
 not_features <- c("SEQN", "RIDAGEYR", "RIAGENDR", "LBXTC", "LBDTCSI", "tc_z",
                   "LBXSCH", "LBDSCHSI",          # same analyte (cholesterol) measured on another sample
                   "PHAFSTHR", "PHAFSTMN",
@@ -1042,10 +1042,11 @@ candidates <- dat %>%
 candidates <- candidates[!str_detect(candidates, "^WT")]     # survey weights
 
 # also drop all Demographics-component variables (e.g. income ratio, household info)
-demo_vars  <- labels$variable[labels$component == "Demographics"]
+demo_vars  <- var_labels$variable[var_labels$component == "Demographics"]
 candidates <- setdiff(candidates, demo_vars)
 
-length(candidates) #271 candidate biological features
+n_candidates <- length(candidates)
+n_candidates
 ```
 
 **What happens:** we start from all numeric variables and remove IDs, survey weights, demographic variables, the predictor itself, the covariates (age/sex), fasting duration and all variables mathematically derived from total cholesterol. This leaves **`r n_candidates` candidate features**.
@@ -1064,18 +1065,13 @@ feature_info <- tibble(variable = candidates) %>%
     n_obs    = map_int(variable, ~ sum(!is.na(dat[[.x]]))),
     n_unique = map_int(variable, ~ n_distinct(dat[[.x]], na.rm = TRUE)),
     sd       = map_dbl(variable, ~ sd(dat[[.x]], na.rm = TRUE))
-  )
-
-# Criteria (label-independent):
-#  - at least 500 participants with a value  -> enough power / stable estimate
-#  - at least 15 distinct values              -> continuous-like (drops binary / ordinal codes)
-#  - SD > 0                                   -> not constant
-feature_info <- feature_info %>%
+  ) %>%
   mutate(pass_filter = n_obs >= 500 & n_unique >= 15 & !is.na(sd) & sd > 0)
 
-table(feature_info$pass_filter) #103 FALSE, 168 TRUE 
-#103 features did not meet at least one of the quality criteria and were removed (37,6 %)
-#168 features met all the criteria and were retrained for further analysis (62,4 %) 
+n_pass <- sum(feature_info$pass_filter)
+n_fail <- sum(!feature_info$pass_filter)
+c(passed = n_pass, removed = n_fail)
+
 feature_info %>% filter(!pass_filter) %>% arrange(n_obs) %>% head(10)
 
 kept1 <- feature_info %>% filter(pass_filter)
@@ -1092,20 +1088,14 @@ NHANES often stores the same measurement twice (e.g. mg/dL and mmol/L). Testing 
 hypothesis twice and distort the multiple-testing correction. 
 
 ```{r}
-cm <- cor(dat[kept1$variable], use = "pairwise.complete.obs") #Measuring correlation matrix 
+cm <- cor(dat[kept1$variable], use = "pairwise.complete.obs")   # correlation matrix
 
-# Greedy approach: go through features from most to fewest observations,
-# keep a feature only if it is not (almost) identical to one already kept
-ord  <- kept1 %>% arrange(desc(n_obs)) %>% pull(variable) #the variables are sorted by the number of observations, the variable with the most data is therefore given priority.
+# Greedy approach: go through features from most to fewest observations (so the feature
+# with the most data gets priority) and keep a feature only if it is not (almost)
+# identical to a feature that was already kept: |r| < 0.99
+ord  <- kept1 %>% arrange(desc(n_obs)) %>% pull(variable)
 
-#A variable is retained only if it does not correlate nearly perfectly with a variable already retained.
-#Threshold is r < 0.99 
-#r = 1 > duplicate > remove 
-#r = -1 > duplicate in different scale > remove 
-#r = 0.995 > remove 
-#r = 0.95 > keep
-#Why do this? NHANES dataset often stores the same biomarker in different units.
-kept <- character() 
+kept <- character()
 for (v in ord) {
   if (length(kept) == 0 || all(abs(cm[v, kept]) < 0.99, na.rm = TRUE)) kept <- c(kept, v)
 }
@@ -1162,7 +1152,7 @@ fit_feature <- function(v) {
 }
 
 results <- map_dfr(features, fit_feature) %>%
-  left_join(labels, by = "variable") %>%
+  left_join(var_labels, by = "variable") %>%
   select(variable, label, component, n, log_transformed,
          beta = estimate, std.error, conf.low, conf.high, statistic, p.value)
 
